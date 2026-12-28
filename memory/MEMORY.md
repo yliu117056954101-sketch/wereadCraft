@@ -50,3 +50,17 @@
 - **偏好持久化（`src/session.rs`）**：`Prefs { font_size, theme:u8 }` 落 `%APPDATA%\weread-rs\settings.json`（同目录受 `WEREAD_RS_DATA_DIR` 覆盖）；启动 `load_prefs()` 恢复字号(14–30)/主题；`ui_reader` 中缩放键/菜单 A±/主题切换置 `prefs_dirty` → `persist_prefs()`。实测：预置 `{font_size:20,theme:2}` 启动自动进书 → 护眼绿底、20px、同章重排为 11 页（1/11）。
 - **构建**：release v0.3.0 8,850,944 B sha256 50310305…；cargo test 6/6。
 - **仍未做**：插图渲染（`<img src="https://res.weread.qq.com/wrepub/…">` 封面为直链，正文插图需扩展分页模型为图文块）、划线笔记、TXT/PDF。
+
+## 2026-12-28 续：M8 插图渲染 + 进度写入时机修正
+
+- **插图链路**：`web::html_to_content`（`html_to_text_ex(_, include_images=true)`，`<img src="https://res.weread.qq.com/wrepub/...">` 输出占位行 `\u{FFFC}<url>`）；`web::download_image`（reqwest GET + image crate 解码 png/jpeg/webp/gif，长边超 900×1600 先 thumbnail）→ `ReaderEvent::Chapter.images`（RGBA）→ `ctx.load_texture` 入 `ReaderState.images`，`image_dims` 入分页；`build_page_layout` 给每张图追加一个「U+200B 零宽空行」段落，`line_height = 显示高 + 20`，显示尺寸 `scale = min(内容宽/imgW, 0.80*页高/imgH, 1.0)` 居中；渲染时按 `ImageBlock{url,row,w,h}` 在占位行画 `painter.image`（缺纹理画占位框「图片」/「图片加载失败」）；滑动动画用 `draw_page(page_idx, dx)` 统一画文字+图。
+- **修 Bug**：① 排版末尾 `\n` 会多出空 PlacedRow → 最后一页后多一空白页（封面显示 1/2）→ 组完 job 去掉末尾换行并同步裁最后 section；② 打开书即上报会把云端 `chapterOffset` 改成 0、试封面章还写成了 chapterUid=1 → 去掉 load 时上报，改 `report_after_load`（仅 Action::Goto 换章/目录跳转/翻页跨章置 true，布局建好后按当前页起始 offset 置 pending_report）；实测恢复进度 `chapterUid 29 / chapterIdx 4 / chapterOffset 923 / progress 99` 后再打开书回读未变。③ 封面章不再上报进度（翻页也不会触发，因只有 1 页）。
+- **实测**：封面章（833599 uid 1）显示封面图、页脚 1/1；正文章 29 仍 1/9 排版正常；`cargo test` 6/6；release v0.4.0 9,590,784 B sha256 050198ee…。
+- **限制**：仅 `<img>` 直链方案；图片整块不跨页；加密 tar 资源包书籍插图未支持。
+
+
+## 2026-12-28 续：M8 插图渲染 + 进度写入时机修正
+
+- **插图链路**：`web::html_to_content`（输出占位行 `U+FFFC + url`）；`web::download_image`（reqwest GET + image crate 解码 png/jpeg/webp/gif，超 900×1600 先 thumbnail）→ `ReaderEvent::Chapter.images`（RGBA）→ `ctx.load_texture` 存 `ReaderState.images`、`image_dims` 供分页；`build_page_layout` 每张图追加一个 U+200B 空行占位（line_height = 显示高 + 20），显示缩放 `min(内容宽/imgW, 0.80*页高/imgH, 1.0)` 居中；渲染按 `ImageBlock{url,row,w,h}` 在占位行画 `painter.image`（缺纹理画占位框）；滑动动画用 `draw_page(page, dx)` 统一画文字+图。
+- **修 Bug**：① 排版末尾 `\n` 会多出空行→末页后多一空白页（封面 1/2）→ 组完 job 去尾换行并裁最后 section；② 打开书即上报会把云端 chapterOffset 改成 0、试封面还把 chapterUid 写成 1 → 去掉 load 时上报，改 `report_after_load`（仅换章/目录跳转置 true，布局建好后取当前页 offset 置 pending_report）；已把进度恢复为 chapterUid 29 / chapterIdx 4 / chapterOffset 923 / progress 99，之后回读确认开门不变；③ 封面类章节不作为进度上报（1 页也不触发翻页）。
+- **实测**：封面章（833599 uid 1）显示封面图、页脚 1/1；正文章 29 仍 1/9；`cargo test` 6/6；release v0.4.0 9,590,784 B sha256 050198ee…。

@@ -91,8 +91,18 @@ pub struct PageLayout {
     pub pages: Vec<(usize, usize)>,
     /// 每页起始处对应的正文字符偏移（按比例估算，用于上报进度）
     pub page_offsets: Vec<usize>,
+    /// 插图块：落在哪一行（占位行）、显示尺寸、url
+    pub image_blocks: Vec<ImageBlock>,
     /// (chapter_uid, 宽, 高, 字号*10)
     pub key: (i64, i32, i32, i32),
+}
+
+#[derive(Clone)]
+pub struct ImageBlock {
+    pub url: String,
+    pub row: usize,
+    pub w: f32,
+    pub h: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +121,7 @@ pub fn build_page_layout(
     height: f32,
     font_size: f32,
     chapter_uid: i64,
+    image_dims: &std::collections::HashMap<String, (u32, u32)>,
 ) -> PageLayout {
     use egui::text::{LayoutJob, TextFormat};
     use egui::{FontFamily, FontId};
@@ -136,17 +147,64 @@ pub fn build_page_layout(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    let last = paras.len().saturating_sub(1);
+    // 插图：每张图占一个「零宽字符空行」，行高=显示高度+20，渲染时把图贴在该行上
+    let mut image_specs: Vec<(String, f32, f32)> = Vec::new();
     for (i, p) in paras.iter().enumerate() {
-        job.append(&format!("　　{}\n", p), 0.0, body.clone());
-        if i < last {
-            // 段间距：一个带极小行高的空白行
-            job.append("\u{00A0}\n", 0.0, gap.clone());
+        if let Some(url) = p.strip_prefix('\u{FFFC}') {
+            let url = url.trim().to_string();
+            let (iw, ih) = image_dims.get(&url).copied().unwrap_or((1000, 700));
+            let max_h = (height * 0.80).max(120.0);
+            let scale = (width / iw as f32).min(max_h / ih as f32).min(1.0);
+            let scale = if scale > 0.0 { scale } else { 1.0 };
+            let (dw, dh) = (iw as f32 * scale, ih as f32 * scale);
+            let ph = TextFormat {
+                font_id: FontId::new(8.0, FontFamily::Proportional),
+                color: egui::Color32::BLACK,
+                line_height: Some((dh + 20.0).round()),
+                ..Default::default()
+            };
+            job.append("\u{200B}\n", 0.0, ph);
+            image_specs.push((url, dw, dh));
+        } else {
+            job.append(&format!("　　{}\n", p), 0.0, body.clone());
+            // 段间距（下一段也是文字时才插；图块自带上下留白）
+            let next_is_text = paras
+                .get(i + 1)
+                .map(|n| !n.starts_with('\u{FFFC}'))
+                .unwrap_or(false);
+            if next_is_text {
+                job.append("\u{00A0}\n", 0.0, gap.clone());
+            }
+        }
+    }
+    // 去掉末尾换行：Galley 对结尾 \n 会多排一个空行，导致最后一页多出空白页
+    if job.text.ends_with('\n') {
+        job.text.pop();
+        if let Some(sec) = job.sections.last_mut() {
+            sec.byte_range.end = sec.byte_range.end.saturating_sub(1).max(sec.byte_range.start);
+        }
+        if let Some(sec) = job.sections.last() {
+            if sec.byte_range.is_empty() {
+                job.sections.pop();
+            }
         }
     }
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
 
     let rows = &galley.rows;
+    // 占位行识别：含零宽空格 U+200B 的行
+    let placeholder_rows: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.row.glyphs.iter().any(|g| g.chr == '\u{200B}'))
+        .map(|(i, _)| i)
+        .collect();
+    let mut image_blocks: Vec<ImageBlock> = Vec::new();
+    for (k, (url, w, h)) in image_specs.into_iter().enumerate() {
+        if let Some(&row) = placeholder_rows.get(k) {
+            image_blocks.push(ImageBlock { url, row, w, h });
+        }
+    }
     let total_chars = galley.job.text.chars().count().max(1);
     let content_chars = content.chars().count().max(1);
     let mut pages: Vec<(usize, usize)> = Vec::new();
@@ -184,6 +242,7 @@ pub fn build_page_layout(
         galley,
         pages,
         page_offsets,
+        image_blocks,
         key: (
             chapter_uid,
             width.round() as i32,
@@ -367,7 +426,7 @@ impl App {
                             Some(s as f32 / l.galley.rows.len() as f32)
                         }
                     });
-                    let new_layout = build_page_layout(ctx, &title, &r.content, w, h, font_size, uid);
+                    let new_layout = build_page_layout(ctx, &title, &r.content, w, h, font_size, uid, &r.image_dims);
                     let n = new_layout.pages.len().max(1);
                     let ratio = match r.pending_page {
                         PendingPage::KeepRatio(x) => x,
@@ -400,6 +459,15 @@ impl App {
                         };
                     r.pending_page = PendingPage::KeepRatio(new_ratio);
                     r.layout = Some(new_layout);
+                    if r.report_after_load {
+                        r.report_after_load = false;
+                        if let Some(l) = &r.layout {
+                            if let Some(&off) = l.page_offsets.get(r.page) {
+                                r.pending_report = Some(off as i64);
+                            }
+                        }
+                        r.last_turn = Instant::now();
+                    }
                 }
             }
 
@@ -458,42 +526,72 @@ impl App {
                 }
             }
 
-            // 4) 绘制当前页（或滑动过渡的两页）
+            // 4) 绘制当前页（或滑动过渡的两页；含插图块）
             let p = ui.painter().with_clip_rect(content_rect);
             if matches!(r.status, ReaderStatus::Ready) {
                 if let Some(layout) = &r.layout {
-                    let g = layout.galley.clone();
+                    let images = &r.images;
+                    let failed = &r.image_failed;
+                    let galley_arc = layout.galley.clone();
+                    let draw_page = |page_idx: usize, dx: f32| {
+                        let Some(&(s, e)) = layout.pages.get(page_idx) else {
+                            return;
+                        };
+                        let origin_y = content_rect.top() - layout.galley.rows[s].pos.y;
+                        p.galley_with_override_text_color(
+                            egui::pos2(content_rect.left() + dx, origin_y),
+                            galley_arc.clone(),
+                            theme.fg(),
+                        );
+                        for ib in &layout.image_blocks {
+                            if ib.row >= s && ib.row < e {
+                                let row_top = content_rect.top()
+                                    + (layout.galley.rows[ib.row].pos.y
+                                        - layout.galley.rows[s].pos.y);
+                                let rx = content_rect.left()
+                                    + dx
+                                    + (content_rect.width() - ib.w) / 2.0;
+                                let rect = egui::Rect::from_min_size(
+                                    egui::pos2(rx, row_top + 10.0),
+                                    egui::vec2(ib.w, ib.h),
+                                );
+                                if let Some(tex) = images.get(&ib.url) {
+                                    p.image(
+                                        tex.id(),
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    p.rect_filled(rect, 6.0, theme.bar_bg());
+                                    let msg = if failed.contains(&ib.url) {
+                                        "图片加载失败"
+                                    } else {
+                                        "图片"
+                                    };
+                                    p.text(
+                                        rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        msg,
+                                        egui::FontId::proportional(13.0),
+                                        theme.sub(),
+                                    );
+                                }
+                            }
+                        }
+                    };
                     if let Some(a) = r.anim {
                         let t = (a.start.elapsed().as_secs_f32() / 0.19).clamp(0.0, 1.0);
                         let ease = 1.0 - (1.0 - t) * (1.0 - t);
                         let dir = a.dir as f32;
                         let wp = content_rect.width();
-                        if let Some(&(s, _)) = layout.pages.get(a.from_page) {
-                            let y = content_rect.top() - layout.galley.rows[s].pos.y;
-                            let x = content_rect.left() - dir * ease * wp;
-                            p.galley_with_override_text_color(
-                                egui::pos2(x, y),
-                                g.clone(),
-                                theme.fg(),
-                            );
-                        }
-                        if let Some(&(s, _)) = layout.pages.get(r.page.min(layout.pages.len() - 1))
-                        {
-                            let y = content_rect.top() - layout.galley.rows[s].pos.y;
-                            let x = content_rect.left() + dir * (1.0 - ease) * wp;
-                            p.galley_with_override_text_color(
-                                egui::pos2(x, y),
-                                g,
-                                theme.fg(),
-                            );
-                        }
-                    } else if let Some(&(s, _)) = layout.pages.get(r.page) {
-                        let y = content_rect.top() - layout.galley.rows[s].pos.y;
-                        p.galley_with_override_text_color(
-                            egui::pos2(content_rect.left(), y),
-                            g,
-                            theme.fg(),
-                        );
+                        draw_page(a.from_page, -dir * ease * wp);
+                        draw_page(r.page.min(layout.pages.len().saturating_sub(1)), dir * (1.0 - ease) * wp);
+                    } else {
+                        draw_page(r.page.min(layout.pages.len().saturating_sub(1)), 0.0);
                     }
                 }
             } else {
@@ -673,7 +771,12 @@ impl App {
                 self.reader_gen += 1;
                 self.reload_shelf(ctx);
             }
-            Action::Goto(i, target) => self.load_chapter(ctx, i, target),
+            Action::Goto(i, target) => {
+                if let Some(r) = &mut self.reader {
+                    r.report_after_load = true;
+                }
+                self.load_chapter(ctx, i, target);
+            }
             Action::FontDelta(d) => {
                 let nf = (self.font_size + d).clamp(14.0, 30.0);
                 if nf != self.font_size {

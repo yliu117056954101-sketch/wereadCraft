@@ -18,6 +18,7 @@ use eframe::egui;
 use login::{QrStatus, QrStart};
 use reader_ui::{PageAnim, PageLayout, PendingPage, ReaderTheme};
 use session::Session;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -233,6 +234,14 @@ struct ReaderState {
     pending_report: Option<i64>,
     /// 当前章阅读起始时间（用于上报 rt）
     chapter_started: Instant,
+    /// 当前章插图纹理（url → texture）
+    images: HashMap<String, egui::TextureHandle>,
+    /// 当前章插图原始尺寸（url → (w,h)，分页算高用）
+    image_dims: HashMap<String, (u32, u32)>,
+    /// 下载/解码失败的插图 url
+    image_failed: HashSet<String>,
+    /// 换章完成后按当前页起始偏移上报一次（首次打开书不报，避免覆盖云端续读位置）
+    report_after_load: bool,
 }
 
 enum ReaderEvent {
@@ -245,6 +254,8 @@ enum ReaderEvent {
         uid: i64,
         result: Result<String, String>,
         synced: Result<(), String>,
+        images: Vec<web::ImageData>,
+        failed_images: Vec<String>,
     },
     Progress(Result<(), String>),
 }
@@ -421,6 +432,10 @@ impl App {
             last_turn: now,
             pending_report: None,
             chapter_started: now,
+            images: HashMap::new(),
+            image_dims: HashMap::new(),
+            image_failed: HashSet::new(),
+            report_after_load: false,
         });
         ctx.request_repaint();
         self.rt.spawn(async move {
@@ -441,7 +456,6 @@ impl App {
             return;
         };
         let book_id = r.book.book_id.clone();
-        let percent = r.book.progress;
         r.current = Some(idx);
         r.content.clear();
         r.status = ReaderStatus::LoadingChapter;
@@ -460,18 +474,37 @@ impl App {
         ctx.request_repaint();
         self.rt.spawn(async move {
             // 章节正文走进程内缓存（网页会话 / psvts / 章节 HTML 三级缓存，第二遍打开即时）
+            let mut images: Vec<web::ImageData> = Vec::new();
+            let mut failed_images: Vec<String> = Vec::new();
             let text_res = match web::chapter_html_cached(&sess, &book_id, ch.uid).await {
-                Ok(html) => Ok(web::html_to_text(&html)),
+                Ok(html) => {
+                    let content = web::html_to_content(&html);
+                    // 收集插图直链（按出现顺序去重），逐张下载解码
+                    let mut urls: Vec<String> = Vec::new();
+                    for line in content.lines() {
+                        if let Some(u) = line.strip_prefix('\u{FFFC}') {
+                            let u = u.trim();
+                            if !u.is_empty() && !urls.iter().any(|x| x == u) {
+                                urls.push(u.to_string());
+                            }
+                        }
+                    }
+                    for u in urls {
+                        match web::download_image(&u).await {
+                            Ok(img) => images.push(img),
+                            Err(e) => {
+                                eprintln!("[image] {} 失败: {}", u, e);
+                                failed_images.push(u);
+                            }
+                        }
+                    }
+                    Ok(content)
+                }
                 Err(e) => Err(e),
             };
-            let synced = if text_res.is_ok() {
-                match web::cached_web_session(&sess).await {
-                    Ok(ws) => ws.report_read(&book_id, ch.uid, ch.idx, 0, percent, 1).await,
-                    Err(e) => Err(e),
-                }
-            } else {
-                Ok(())
-            };
+            // 章节加载本身不上报进度（首次打开书不应把云端续读位置改成章起点）；
+            // 仅在翻页/换章后由 pending_report 防抖上报。
+            let synced: Result<(), String> = Ok(());
             let _ = tx.send((
                 gen,
                 ReaderEvent::Chapter {
@@ -479,6 +512,8 @@ impl App {
                     uid: ch.uid,
                     result: text_res,
                     synced,
+                    images,
+                    failed_images,
                 },
             ));
             ctx2.request_repaint();
@@ -615,7 +650,10 @@ impl App {
                                     r.toc = toc;
                                     r.status = ReaderStatus::Error("目录为空".into());
                                 } else {
-                                    let want = r.book.last_chapter_uid;
+                                    let auto_ch = std::env::var("WEREAD_RS_AUTO_CHAPTER")
+                                        .ok()
+                                        .and_then(|v| v.trim().parse::<i64>().ok());
+                                    let want = auto_ch.or(r.book.last_chapter_uid);
                                     let idx = toc
                                         .iter()
                                         .position(|c| Some(c.uid) == want)
@@ -650,17 +688,39 @@ impl App {
                     uid,
                     result,
                     synced,
+                    images,
+                    failed_images,
                 } => {
                     if let Some(r) = &mut self.reader {
                         if r.book.book_id != book_id {
                             continue;
                         }
-                        let cur_uid = r.current.and_then(|i| r.toc.get(i)).map(|c| c.uid);
+                        let cur_uid = r.current.and_then(|i| i_toc_uid(&r.toc, i));
                         if cur_uid != Some(uid) {
                             continue;
                         }
                         match result {
                             Ok(text) => {
+                                // 插图纹理：解码好的转 egui 纹理，失败的记入集合
+                                r.images.clear();
+                                r.image_dims.clear();
+                                r.image_failed.clear();
+                                for img in images {
+                                    r.image_dims.insert(img.url.clone(), (img.width, img.height));
+                                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                        [img.width as usize, img.height as usize],
+                                        &img.rgba,
+                                    );
+                                    let tex = ctx.load_texture(
+                                        format!("img:{}", img.url),
+                                        ci,
+                                        egui::TextureOptions::LINEAR,
+                                    );
+                                    r.images.insert(img.url, tex);
+                                }
+                                for u in failed_images {
+                                    r.image_failed.insert(u);
+                                }
                                 r.content = text;
                                 r.status = ReaderStatus::Ready;
                                 r.layout = None;
@@ -676,7 +736,7 @@ impl App {
                                     }
                                 }
                                 r.sync_msg = match &synced {
-                                    Ok(()) => "进度已同步".to_string(),
+                                    Ok(()) => String::new(),
                                     Err(e) => {
                                         eprintln!("[progress] 上报失败: {}", e);
                                         format!("进度同步失败：{}", e)
@@ -982,6 +1042,10 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
         .families
         .insert(egui::FontFamily::Name(Arc::from("reading")), reading_family);
     ctx.set_fonts(fonts);
+}
+
+fn i_toc_uid(toc: &[Chapter], i: usize) -> Option<i64> {
+    toc.get(i).map(|c| c.uid)
 }
 
 fn truncate_title(t: &str, n: usize) -> String {

@@ -536,6 +536,15 @@ impl WebSession {
 
 /// 把章节 XHTML 粗加工为可读纯文本（按段落换行，实体解码）。
 pub fn html_to_text(html: &str) -> String {
+    html_to_text_ex(html, false)
+}
+
+/// 生成带插图占位标记的正文：图片位置输出一行 `\u{FFFC}<url>`（供分页器插入图片块）。
+pub fn html_to_content(html: &str) -> String {
+    html_to_text_ex(html, true)
+}
+
+fn html_to_text_ex(html: &str, include_images: bool) -> String {
     let lower = html.to_ascii_lowercase();
     let start = lower
         .find("<body")
@@ -569,7 +578,16 @@ pub fn html_to_text(html: &str) -> String {
                 .take_while(|ch| ch.is_ascii_alphanumeric())
                 .collect::<String>()
                 .to_ascii_lowercase();
-            if name == "script" || name == "style" {
+            if include_images && name == "img" && !closing && skip_depth == 0 {
+                if let Some(src) = extract_attr(tag_trim, "src") {
+                    if src.starts_with("https://") || src.starts_with("http://") {
+                        out.push('\n');
+                        out.push('\u{FFFC}');
+                        out.push_str(&src);
+                        out.push('\n');
+                    }
+                }
+            } else if name == "script" || name == "style" {
                 if closing {
                     skip_depth = skip_depth.saturating_sub(1);
                 } else if !tag_trim.ends_with('/') {
@@ -635,6 +653,36 @@ pub fn html_to_text(html: &str) -> String {
         }
     }
     normalize_text(&out)
+}
+
+/// 从标签文本中提取属性值（支持双引号/单引号/裸值）。
+fn extract_attr(tag: &str, attr: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{}=", attr.to_ascii_lowercase());
+    let idx = lower.find(&needle)?;
+    if idx > 0 {
+        let prev = lower.as_bytes()[idx - 1];
+        if !(prev == b' ' || prev == b'\t' || prev == b'\n' || prev == b'\r') {
+            return None;
+        }
+    }
+    let rest = tag[idx + needle.len()..].trim_start();
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    if first == '"' || first == '\'' {
+        let quote = first;
+        let end = rest[1..].find(quote)?;
+        Some(rest[1..1 + end].to_string())
+    } else {
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .unwrap_or(rest.len());
+        if end == 0 {
+            None
+        } else {
+            Some(rest[..end].to_string())
+        }
+    }
 }
 
 fn decode_entity(entity: &str) -> Option<String> {
@@ -817,6 +865,53 @@ pub async fn chapter_html_cached(
         }
     }
     Ok(html)
+}
+
+
+// ============================= 插图下载 =============================
+
+/// 解码后的插图（RGBA8，仅存在内存/纹理）。
+pub struct ImageData {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// 下载并解码一张插图（`res.weread.qq.com/wrepub/...` 直链）；超大图按长边限制缩略。
+pub async fn download_image(url: &str) -> Result<ImageData, String> {
+    let resp = http()
+        .get(url)
+        .header("user-agent", WEB_UA)
+        .header("referer", format!("{}/", WEB_ORIGIN))
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("下载图片失败: {}", e))?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        return Err(format!("下载图片 HTTP {}", status));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("读取图片失败: {}", e))?;
+    let mut img = image::load_from_memory(&bytes).map_err(|e| format!("图片解码失败: {}", e))?;
+    let (w0, h0) = (img.width(), img.height());
+    if w0 == 0 || h0 == 0 {
+        return Err("图片尺寸为 0".into());
+    }
+    if w0 > 900 || h0 > 1600 {
+        let scale = (900.0 / w0 as f32).min(1600.0 / h0 as f32);
+        let nw = ((w0 as f32 * scale).round() as u32).max(1);
+        let nh = ((h0 as f32 * scale).round() as u32).max(1);
+        img = img.thumbnail(nw, nh);
+    }
+    let rgba = img.to_rgba8();
+    let (width, height) = (rgba.width(), rgba.height());
+    Ok(ImageData {
+        url: url.to_string(),
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    })
 }
 
 #[cfg(test)]
