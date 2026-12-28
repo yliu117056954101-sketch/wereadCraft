@@ -1,0 +1,20 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# 本地敏感数据：会话令牌、缓存、日志
+/session.json
+*.session.json
+/data/session*.json
+*.log
+
+# 临时目录
+.tmp/
+*.tmp
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+PES协同模式/
