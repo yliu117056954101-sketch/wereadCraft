@@ -30,7 +30,7 @@
 | 移动端接口 | `src/api.rs` | `/shelf/sync` 书架、`/book/chapterInfos` 目录；`--shelf-probe` |
 | 网页正文/进度 | `src/web.rs` | `/web/login/session/init` 换 Cookie；`/web/reader/{b}k{c}` 取 `psvts`；`/web/book/chapter/e_0,1,3` 取正文分片并解码；`/web/getConfig` 取 readerToken；`/web/book/read` 上报进度；`html_to_content` 保留 `<img>` 占位（￼<url>）+ `download_image` 解码（png/jpeg/webp/gif）；**三级缓存**（会话 30min / psvts / 章节 LRU 12 章）+ 失效重试 |
 
-**运行**：直接双击 `deliverables\wereadCraft.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
+**运行**：直接双击 `deliverables\wereadCraft.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录。登录过期（HTTP 401 / -2012 登录超时）时自动清会话并回到扫码登录页，并提示「登录已过期，请重新扫码登录」）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
 **命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`（可加 `WEREAD_DUMP_TEXT/WEREAD_DUMP_HTML` 导出）、`--cache-probe <bookId> <chapterUid>`（同章取两次验证缓存）。
 **偏好持久化**：字号/主题保存在 `%APPDATA%\wereadCraft\settings.json`（可用 `WEREAD_RS_DATA_DIR` 覆盖目录）；下次启动自动恢复。
 **开发用环境变量**：保留 `WEREAD_RS_*` 前缀（`WEREAD_RS_DATA_DIR` / `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER`），为兼容既有专家脚本未随改名切换。
@@ -82,3 +82,4 @@
 - [x] M9 书架视觉改版（2026-12-28）：封面网格（懒加载+LRU）、最近在读卡片、搜索、排序 tab、主题跟随（`egui::Visuals` 换肤）、点封面直接开书；发布 v0.5.0
 - [x] M10 可执行文件元数据（2026-12-28）：`build.rs` 嵌入 PE 版本资源（公司 LIUYANG / 产品 wereadCraft / 说明 / 版本 0.5.1.0 / 版权）；「发布者」需 Authenticode 签名，暂未签；发布 v0.5.1
 - [x] M11 改名 wereadCraft + 开源发布（2026-12-28）：包名 `wereadcraft` / 二进制 `wereadCraft.exe` / 窗口标题 / `%APPDATA%\wereadCraft` 数据目录 / 版本资源统一为 wereadCraft（v0.6.0）；旧会话已迁移
+- [x] M12 登录态失效自动回登录页（2026-12-28）：书架/正文请求返回 HTTP 401 / -2012 时自动清会话并切到扫码登录页带提示（v0.6.1）

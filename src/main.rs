@@ -575,6 +575,22 @@ impl App {
         };
     }
 
+    /// 会话失效（HTTP 401 / 登录超时等）时：清空会话并回到扫码登录页，附一句提示。
+    fn expire_session(&mut self, hint: &str) {
+        let _ = session::clear();
+        self.session = None;
+        self.shelf = ShelfState::None;
+        self.shelf_gen += 1;
+        self.reader = None;
+        self.reader_gen += 1;
+        self.login = LoginUi {
+            phase: Phase::Idle,
+            qr_uuid: None,
+            qr_tex: None,
+            message: hint.to_string(),
+        };
+    }
+
     fn poll_events(&mut self, ctx: &egui::Context) {
         let mut logged_in = false;
         while let Ok((gen, ev)) = self.login_rx.try_recv() {
@@ -650,11 +666,16 @@ impl App {
                 }
                 Err(e) => {
                     eprintln!("[shelf] 失败: {}", e);
-                    self.shelf = ShelfState::Error(e);
+                    if is_auth_error(&e) {
+                        self.expire_session("登录已过期，请重新扫码登录");
+                    } else {
+                        self.shelf = ShelfState::Error(e);
+                    }
                 }
             }
         }
 
+        let mut expire_after: Option<String> = None;
         while let Ok((gen, ev)) = self.reader_rx.try_recv() {
             if gen != self.reader_gen {
                 continue;
@@ -767,7 +788,11 @@ impl App {
                             }
                             Err(e) => {
                                 eprintln!("[chapter] 失败: {}", e);
-                                r.status = ReaderStatus::Error(e);
+                                if is_auth_error(&e) {
+                                    expire_after = Some(e);
+                                } else {
+                                    r.status = ReaderStatus::Error(e);
+                                }
                             }
                         }
                     }
@@ -784,6 +809,10 @@ impl App {
                     }
                 }
             }
+        }
+
+        if expire_after.is_some() {
+            self.expire_session("登录已过期，请重新扫码登录");
         }
 
         // 书架封面下载完成 → 建纹理并入缓存（LRU 90 张）
@@ -854,7 +883,15 @@ impl App {
 
             match self.login.phase {
                 Phase::Idle => {
-                    ui.label("使用微信扫码登录，令牌只保存在本机。");
+                    if self.login.message.is_empty() {
+                        ui.label("使用微信扫码登录，令牌只保存在本机。");
+                    } else {
+                        ui.label(
+                            egui::RichText::new(&self.login.message)
+                                .size(15.0)
+                                .color(egui::Color32::from_rgb(196, 120, 60)),
+                        );
+                    }
                     ui.add_space(16.0);
                     if ui
                         .add(
@@ -1026,6 +1063,11 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
 
 fn i_toc_uid(toc: &[Chapter], i: usize) -> Option<i64> {
     toc.get(i).map(|c| c.uid)
+}
+
+/// 判断错误文本是否属于「会话失效」类（HTTP 401 / -2012 登录超时等）。
+fn is_auth_error(e: &str) -> bool {
+    e.contains("401") || e.contains("会话已失效") || e.contains("登录超时") || e.contains("-2012")
 }
 
 fn truncate_title(t: &str, n: usize) -> String {

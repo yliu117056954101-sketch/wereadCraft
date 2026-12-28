@@ -93,3 +93,11 @@
 - **环境变量名保持 `WEREAD_RS_*`**（`WEREAD_RS_DATA_DIR` 等），为兼容既有专家脚本未随改名切换，README 已注明。
 - **验证**：`wereadCraft.exe` VersionInfo = 0.6.0.0 / ProductName wereadCraft / FileDescription wereadCraft…；release 9,802,240 B sha256 ac7ae3c9…；启动窗口标题 `wereadCraft · 微信读书`、书架页正常渲染（PrintWindow 截图）；旧会话令牌已过期（`-2012 登录超时`，旧目录同结果），需用户重新扫码登录。
 - **GitHub（已发布）**：仓库 `yliu117056954101-sketch/wereadCraft`（Public，MIT），`main` 已 push（2026-12-28 21:36，顶提交 `d6ceb8a`）；remote `origin`=https://github.com/yliu117056954101-sketch/wereadCraft.git。凭据：env GITHUB_TOKEN 只读（建仓 404），改用 GCM `git credential-manager github login` 浏览器 OAuth（用户授权，gho_，gist/repo/workflow）建仓+推送。
+
+
+## 2026-12-28 续：M12 登录态失效自动回登录页（v0.6.1）
+
+- **背景**：老大扫码时发现登录过期后停在书架页「会话已失效（HTTP 401），请退出后重新扫码登录」+ 重试按钮，退出登录藏在 `···` 菜单里不好找（「刚才好像没法扫码了」）；且此前为验证由工具会话启动的实例写 `%APPDATA%\wereadCraft\session.json` 被拒（`写入会话失败: 拒绝访问 (os error 5)`，教训 #51），扫完码也存不下。
+- **改动（`src/main.rs`）**：新增 `is_auth_error(e)`（含 `401` / `会话已失效` / `登录超时` / `-2012`）与 `expire_session(hint)`（清 session 文件、清 shelf/reader、`login=Idle` 带提示）；`poll_events` 里书架 `Err` 与章节 `Err`（`expire_after` 标记后循环外触发）命中 auth 错误 → 自动切登录页；登录页 Idle 有提示文案时以橙色显示提示（替代默认说明）。封面章等业务错误仍走错误态，不误跳。
+- **验证**：工具会话启动新 exe → 6 秒内从 401 错误态自动跳到扫码登录页（截图先是登录页 + 老大点了登录显示二维码，扫码后报「写入会话失败 拒绝访问 os error 5」= 沙箱写 AppData 限制，不是登录协议问题）；`--probe` 实测 `/wxticket` → uuid 16 位 → 长轮询 408 正常。**结论：扫码本身正常，需老大自己双击启动 exe（不受沙箱写限制）登录**。
+- **产物**：`deliverables/wereadCraft.exe` 9,802,752 B sha256 769f32f6…，VersionInfo 0.6.1.0。
