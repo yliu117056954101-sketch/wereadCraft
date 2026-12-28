@@ -76,3 +76,11 @@
 - **顺手修**：阅读页顶部控件栏在窄窗（396 宽实测）溢出（「收起」被截断）→ item_spacing.x=5、ComboBox 150→118、目录标题截 8 字。
 - **实测（release v0.5.0，476×719）**：3 列封面网格 + 最近在读卡片 + 「共 163 本」；搜索输入 `a` 过滤出 4 本（含 IME 候选条）；点封面进阅读页（1/9）点中间呼出菜单点「← 书架」返回；`···` 菜单弹出 4 项；切主题到「米黄」整页变米黄；396×719 窄窗 2 列封面正常、阅读页 11 页重排。`cargo test` 6/6。发布物 9,801,216 B sha256 abc5ac0a…。
 - **未做**：封面大图预览、自定义分类/分组、最近读完/在读分区。
+
+
+## 2026-12-28 续：M10 exe 版本资源（回应「为什么不显示发布者」）
+
+- **澄清概念**：Windows 的「发布者」读的是 Authenticode 签名证书 Subject，不是 PE 版本资源；版本资源对应属性→详细信息的「公司/产品名称/文件说明/版本/版权」。`deliverables/weread-rs.exe` 原为 `cargo build --release` 直出：VersionInfo 全空 + `NotSigned`。
+- **做法**：新增 `build.rs`（无第三方依赖）：按 `CARGO_PKG_VERSION` 生成 `version.rc`（`#pragma code_page(65001)`，`StringFileInfo\080404b0` 含 CompanyName=LIUYANG、FileDescription=`weread-rs · 微信读书桌面客户端（原生 Rust）`、FileVersion/ProductVersion=`0.5.1.0`、LegalCopyright=`Copyright © 2026 LIUYANG`、OriginalFilename=weread-rs.exe；Translation 0x0804,1200）；`find_rc()` 先 `where rc.exe` 再扫 `C:\Program Files (x86)\Windows Kits\10\bin\*\x64\rc.exe` 取版本号最大；`rc.exe /nologo /fo version.res version.rc` → `println!("cargo:rustc-link-arg-bins={res}")` 给 link.exe 嵌入；找不到/失败仅 `cargo:warning` 不挡构建。`Cargo.toml` version 升 `0.5.1`。
+- **验证**：新 exe 9,802,240 B（+1024 资源），`(Get-Item).VersionInfo` 六字段均有值（FileVersion 0.5.1.0、CompanyName LIUYANG、FileDescription 中文正常、Language 简体中文）；`Get-AuthenticodeSignature` 仍 `NotSigned`。
+- **签名决策**：老大 2026-12-28 选「先不签名」，将来若签发布者名用 `LIUYANG`（备选自签并本机信任 / 只签名不装信任 / 暂不签三选一）。
