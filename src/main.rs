@@ -851,22 +851,23 @@ impl eframe::App for App {
         self.poll_events(&ctx);
         self.maybe_report_progress(&ctx);
 
-        let fill = if self.reader.is_some() {
-            self.theme.bg()
-        } else {
-            egui::Color32::from_rgb(18, 18, 21)
-        };
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(fill))
-            .show(ui, |ui| {
-                if self.session.is_some() && self.reader.is_some() {
+        if self.reader.is_some() {
+            // 阅读页：无内边距，整窗自绘（页边距由阅读器自己控制）
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(self.theme.bg()))
+                .show(ui, |ui| {
                     self.ui_reader(ui, &ctx);
-                } else if self.session.is_some() {
+                });
+        } else {
+            // 书架/登录页：保留默认内边距
+            egui::CentralPanel::default().show(ui, |ui| {
+                if self.session.is_some() {
                     self.ui_shelf(ui, &ctx);
                 } else {
                     self.ui_login(ui, &ctx);
                 }
             });
+        }
     }
 }
 
