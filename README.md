@@ -3,7 +3,7 @@
 - **project_id**: `5e214ba0`（与专属专家 [`5e214ba0-weread-rs-expert`](file:///D:/_workspace/_liuyang/.experts/plugins/5e214ba0-weread-rs-expert) 唯一绑定，与目录位置无关；登记于 `D:\_workspace\_liuyang\.experts\序列号台账.md`）
 - **项目性质**：纯原生 Rust 的 Windows 桌面微信读书客户端（egui/eframe 自绘界面，不依赖 WebView），微信扫码登录
 - **遵循规范**：[PES 协同模式](PES协同模式/README_PES协同模式.md)（`PES协同模式/` 为 junction → `D:\_workspace\_liuyang\.experts\PES`）
-- **当前状态**：2026-12-28 建项（骨架就位，代码未开工）
+- **当前状态**：2026-12-28 **首版最小闭环已跑通**（扫码登录 → 会话保存 → 书架 → 阅读正文 → 进度同步）；发布版 `deliverables/weread-rs.exe`
 
 ## 一、目标与首版范围
 
@@ -19,18 +19,37 @@
 
 暂不做（后续按需）：搜索、划线/想法、本地导入、快捷键/自动翻页、深色主题、宽屏排版。
 
-## 二、参考项目（只读借鉴协议与思路，不复制其源码）
+## 二、实现与用法
+
+| 模块 | 文件 | 说明 |
+|---|---|---|
+| 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页（目录/上下章/正文）；加载 Windows 中文字体 |
+| 扫码登录 | `src/login.rs` | `/wxticket` → `qrconnect` → 本地二维码 → 长轮询 → `/login` 换令牌；`--probe` 只读探针 |
+| 会话 | `src/session.rs` | `%APPDATA%\weread-rs\session.json`（可用 `WEREAD_RS_DATA_DIR` 覆盖）；`--selftest-session` |
+| 移动端接口 | `src/api.rs` | `/shelf/sync` 书架、`/book/chapterInfos` 目录；`--shelf-probe` |
+| 网页正文/进度 | `src/web.rs` | `/web/login/session/init` 换 Cookie；`/web/reader/{b}k{c}` 取 `psvts`；`/web/book/chapter/e_0,1,3` 取正文分片并解码；`/web/getConfig` 取 readerToken；`/web/book/read` 上报进度 |
+
+**运行**：直接双击 `deliverables\weread-rs.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架；点选书籍→「开始阅读 / 继续阅读」）。
+**命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`。
+**构建**：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release`（脚本内设 `RUSTC_STAGE=1`，原因见专家包 pitfalls 坑 3）。
+
+**已实测（2026-12-28）**：扫码登录成功（vid 23472518，令牌落盘）；书架 163 本；`833599` 目录 27 章；30 号章节正文解码 1165 字；进度上报 `succ:1`，`getProgress` 回读 chapterUid=29 / chapterIdx=4 / progress=99。
+
+**已知限制（首版）**：① 只支持 EPUB 格式书籍正文（TXT 书走 `t_0/t_1`、PDF 未支持）；② 每开一章重新初始化网页会话并取 `psvts`（未缓存，约 1~2 秒）；③ 进度上报固定为「当前章起点 + 沿用书架进度百分比」；④ 无分页/字号/主题设置。
+
+## 三、参考项目（只读借鉴协议与思路，不复制其源码）
 
 | 仓库 | 许可 | 可借鉴点 |
 |---|---|---|
-| `shiyi-0x7f/OlibTauri` | GPL-3.0 | Rust 独立实现的扫码登录流程（`src-tauri/src/weread/qr_login.rs`、`client.rs`、`api.rs`）：接口路径、参数、长轮询错误码、登录 body 字段 |
-| `dengcb/weixin-reader-desktop`（艾特阅读） | MIT | Tauri 壳 + 注入增强的思路；本机实测其 WebView2 渲染进程缺失导致黑窗（见专家包 `memory/pitfalls.md`） |
-| `nianqianha/WeReadDownloader` | — | eframe/egui + 扫码会话的桌面界面参考 |
-| `tw93/pake`、`l1xnan/weread` | — | 网页壳路线（本项目不采用） |
+| `shiyi-0x7f/OlibTauri` | GPL-3.0 | 移动端扫码登录、`/shelf/sync`、`/book/chapterInfos` 等接口口径（仅取事实，未复制代码） |
+| `adv2disc/weread-omni` | MIT | 网页阅读鉴权与章节正文解码算法（`src/api/web-reader.ts`）+ 接口目录 `docs/endpoints.md` |
+| `Loongphy/wereadx` | MIT | 网页端进度上报 `/web/book/read` 载荷与 `sg/s` 签名、`getConfig` readerToken（`src/apis/web/book.ts`） |
+| `dengcb/weixin-reader-desktop`（艾特阅读） | MIT | 产品形态参考；本机实测其 WebView2 渲染进程缺失导致黑窗（见专家包 `memory/pitfalls.md` 坑 1） |
+| `nianqianha/WeReadDownloader`、`tw93/pake`、`l1xnan/weread` | — | eframe 界面 / 网页壳路线参考（未采用） |
 
-> 约束：OlibTauri 为 GPL-3.0，本项目**不复制其代码**，只依据公开协议事实独立实现，并在源码注释注明参考来源；如后续要复用其代码，须整体按 GPL-3.0 发布。
+> 约束：OlibTauri 为 GPL-3.0，本项目**不复制其代码**；weread-omni/wereadx 为 MIT，算法已用 Rust 独立重写并在源码注释注明来源。如后续复用 GPL 代码，须整体按 GPL-3.0 发布。
 
-## 三、目录结构（PES 标准英文六件套）
+## 四、目录结构（PES 标准英文六件套）
 
 - `PES协同模式/`：目录 junction → `D:\_workspace\_liuyang\.experts\PES`
 - `memory/`：项目台账（`MEMORY.md`：阶段、决策、待办、验证记录）
@@ -40,18 +59,18 @@
 - `deliverables/`：可执行成品（`weread-rs.exe` 及发布包）
 - `reference/`：只读参考资料（协议笔记、上游参考摘录）
 
-## 四、边界与风险
+## 五、边界与风险
 
 1. **非官方接口**：扫码登录与书架/章节/进度接口来自对微信读书客户端的公开逆向资料，非官方开放能力；随时可能变更或失效。
 2. **仅供个人学习自用**：不传播、不批量抓取、不导出传播；注意账号风控。
 3. **敏感数据**：`session.json`（含令牌）只落本机用户目录且被 `.gitignore` 排除，日志不得打印令牌。
 4. **不越界**：只做本项目；其他课题项目不碰。
 
-## 五、里程碑
+## 六、里程碑
 
 - [x] M0 建项（2026-12-28）：序列号 `5e214ba0`、专家包、英文六件套骨架、junction、git 首次提交
-- [ ] M1 脚手架 + 扫码登录跑通（二维码显示 → 手机确认 → 拿到令牌并存盘）
-- [ ] M2 书架列表
-- [ ] M3 章节目录 + 正文阅读
-- [ ] M4 阅读进度读取与上报
-- [ ] M5 打包发布（`deliverables/`）
+- [x] M1 扫码登录跑通（2026-12-28）：二维码显示 → 手机确认 → 令牌存盘（自检 + 界面实测）
+- [x] M2 书架列表：163 本，按最近阅读排序，显示进度
+- [x] M3 章节目录 + 正文阅读：目录下拉、上下章、正文解码
+- [x] M4 阅读进度：书架进度读取 + `/web/book/read` 上报（界面显示「进度已同步」）
+- [x] M5 打包发布：`deliverables/weread-rs.exe`（release 8.7 MB）

@@ -24,3 +24,13 @@
 - [ ] M3：章节目录 + 正文阅读
 - [ ] M4：进度同步
 - [ ] M5：发布打包
+
+## 2026-12-28 首版最小闭环实现（M1–M5）
+
+- **M1 扫码登录**：`src/login.rs`（`/wxticket` → `qrconnect` → 本地 qrcode → 长轮询 → `/login`）+ `src/session.rs`（`%APPDATA%\weread-rs\session.json`，支持 `WEREAD_RS_DATA_DIR` 覆盖与 `--selftest-session`）。`--probe` 实测：uuid 16 位、首次长轮询 408。界面实测扫码登录成功（vid 23472518；accessToken 8 位、refreshToken 53 位）。
+- **M2 书架**：`src/api.rs` `GET /shelf/sync`（vid/accessToken 头 + E-Ink 版本头）→ 163 本，bookProgress 取 progress/chapterUid；`--shelf-probe` 通过。
+- **M3 阅读**：`src/web.rs`：`/web/login/session/init`（vid/skey/rt/pf=2/ql=false + x-wrpa-0）换 Cookie → `/web/reader/{enc(bookId)}k{enc(chapterUid)}` 取 psvts → `/web/book/chapter/e_0,e_1,e_3`（payload b/c/r/st/ct/ps/pc/sc + s 签名）→ 32 位 MD5 校验/去首字符干扰/字符对换/Base64/UTF-8 → XHTML → `html_to_text` 纯文本。`--chapter-probe 833599 30` 实测正文 1165 字；界面阅读页（目录下拉、上下章、正文）实测正常。
+- **M4 进度**：读取走 `/shelf/sync` bookProgress（chapterUid 决定打开章节）与 `/book/getProgress`；上报走 `/web/book/read`（`/web/getConfig` 取 readerToken，`sg=sha256(ts+rnd+token)`，`s=reader_checksum`，`rt=1`、`co=0`、`pr=沿用书架进度`）。实测 `succ:1`，回读 chapterUid=29/chapterIdx=4/progress=99。**坑：`ci` 必须传 chapterIdx（目录序号），传 chapterUid 会把服务端 chapterIdx 写错（第一次试传 29 得到 chapterIdx=29，第二次用 4 修正）。**
+- **M5 打包**：`cargo build --release`（`RUSTC_STAGE=1`）→ `deliverables/weread-rs.exe` 8.7 MB；`scripts/build.ps1` 封装构建；release exe 实测读取 `%APPDATA%\weread-rs\session.json` 并加载书架。
+- **环境踩坑**：① 沙箱会话内 cargo 的 proc-macro2/thiserror build script 删 probe 报「拒绝访问 os error 5」→ 设 `RUSTC_STAGE=1` 走 bootstrap 分支跳过探测；② 工具会话启动的 exe 向 `%APPDATA%` 写入被拒，验证期用 `WEREAD_RS_DATA_DIR` 指到项目 `data/dev-session`（gitignored），最终把已验证 session 复制到默认目录；③ egui 默认字体无 CJK，载入 `C:/Windows/Fonts/msyh.ttc`。
+- **验证**：`cargo test` 6/6 通过；debug/release 界面截图确认；探针 + 界面扫码双证。

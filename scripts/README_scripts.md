@@ -4,4 +4,4 @@
 
 | 脚本 | 用途 | 输入 | 输出 | 建档时间 |
 |---|---|---|---|---|
-| — | （暂无；M1 开工后随代码补登） | — | — | — |
+| `build.ps1` | 一键构建（debug/release）；设 `RUSTC_STAGE=1` 绕开沙箱下 build script 探测清理失败；`-Release` 时把产物复制到 `deliverables/` | 无 | `target/debug` 或 `target/release/weread-rs.exe`、`deliverables/weread-rs.exe` | 2026-12-28 |
