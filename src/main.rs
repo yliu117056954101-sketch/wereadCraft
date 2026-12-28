@@ -1,4 +1,4 @@
-//! weread-rs：纯原生 Rust 的微信读书 Windows 桌面客户端（egui/eframe）。
+//! wereadCraft：纯原生 Rust 的微信读书 Windows 桌面客户端（egui/eframe）。
 //!
 //! - M1 扫码登录（本地二维码 → 长轮询 → 令牌落盘）
 //! - M2 书架（/shelf/sync）
@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn main() -> eframe::Result<()> {
-    // 会话存取自检：`weread-rs.exe --selftest-session`
+    // 会话存取自检：`wereadCraft.exe --selftest-session`
     if std::env::args().any(|a| a == "--selftest-session") {
         match session::selftest() {
             Ok(()) => {
@@ -43,7 +43,7 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    // 只读协议探针：`weread-rs.exe --probe`
+    // 只读协议探针：`wereadCraft.exe --probe`
     if std::env::args().any(|a| a == "--probe") {
         let rt = tokio::runtime::Runtime::new().expect("创建 tokio 运行时失败");
         match rt.block_on(login::probe()) {
@@ -55,7 +55,7 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    // 书架探针：`weread-rs.exe --shelf-probe`（只读，打印书架摘要）
+    // 书架探针：`wereadCraft.exe --shelf-probe`（只读，打印书架摘要）
     if std::env::args().any(|a| a == "--shelf-probe") {
         let Some(sess) = session::load() else {
             eprintln!("[shelf-probe] 没有已保存的会话，请先扫码登录");
@@ -82,7 +82,7 @@ fn main() -> eframe::Result<()> {
     }
 
 
-    // 缓存探针：`weread-rs.exe --cache-probe <bookId> <chapterUid>`（同章取两次，验证缓存命中）
+    // 缓存探针：`wereadCraft.exe --cache-probe <bookId> <chapterUid>`（同章取两次，验证缓存命中）
     if let Some(pos) = std::env::args().position(|a| a == "--cache-probe") {
         let args: Vec<String> = std::env::args().collect();
         let book_id = args.get(pos + 1).cloned().unwrap_or_default();
@@ -113,15 +113,15 @@ fn main() -> eframe::Result<()> {
         std::process::exit(0);
     }
 
-    // 章节探针：`weread-rs.exe --chapter-probe <bookId> <chapterUid>`
+    // 章节探针：`wereadCraft.exe --chapter-probe <bookId> <chapterUid>`
     if let Some(pos) = std::env::args().position(|a| a == "--chapter-probe") {
         let args: Vec<String> = std::env::args().collect();
         let Some(book_id) = args.get(pos + 1).cloned() else {
-            eprintln!("用法: weread-rs.exe --chapter-probe <bookId> <chapterUid>");
+            eprintln!("用法: wereadCraft.exe --chapter-probe <bookId> <chapterUid>");
             std::process::exit(2);
         };
         let Some(chapter_uid) = args.get(pos + 2).and_then(|s| s.parse::<i64>().ok()) else {
-            eprintln!("用法: weread-rs.exe --chapter-probe <bookId> <chapterUid>");
+            eprintln!("用法: wereadCraft.exe --chapter-probe <bookId> <chapterUid>");
             std::process::exit(2);
         };
         let Some(sess) = session::load() else {
@@ -168,11 +168,11 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 680.0])
             .with_min_inner_size([380.0, 560.0])
-            .with_title("weread-rs · 微信读书"),
+            .with_title("wereadCraft · 微信读书"),
         ..Default::default()
     };
     eframe::run_native(
-        "weread-rs",
+        "wereadCraft",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
@@ -842,7 +842,7 @@ impl App {
     fn ui_login(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.vertical_centered(|ui| {
             ui.add_space(20.0);
-            ui.heading(egui::RichText::new("weread-rs").size(30.0).strong());
+            ui.heading(egui::RichText::new("wereadCraft").size(30.0).strong());
             ui.label(
                 egui::RichText::new("微信读书 · 原生 Rust 桌面端")
                     .size(14.0)

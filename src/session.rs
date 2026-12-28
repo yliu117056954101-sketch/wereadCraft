@@ -1,4 +1,4 @@
-//! 本地会话存取：`%APPDATA%\weread-rs\session.json`（含令牌，不入 git）。
+//! 本地会话存取：`%APPDATA%\wereadCraft\session.json`（含令牌，不入 git）。
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -23,10 +23,10 @@ fn session_dir() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
-    base.join("weread-rs")
+    base.join("wereadCraft")
 }
 
-/// 自检：保存 → 回读 → 清除（`weread-rs.exe --selftest-session`）。
+/// 自检：保存 → 回读 → 清除（`wereadCraft.exe --selftest-session`）。
 pub fn selftest() -> Result<(), String> {
     let s = Session {
         vid: "selftest".into(),

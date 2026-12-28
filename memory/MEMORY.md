@@ -84,3 +84,12 @@
 - **做法**：新增 `build.rs`（无第三方依赖）：按 `CARGO_PKG_VERSION` 生成 `version.rc`（`#pragma code_page(65001)`，`StringFileInfo\080404b0` 含 CompanyName=LIUYANG、FileDescription=`weread-rs · 微信读书桌面客户端（原生 Rust）`、FileVersion/ProductVersion=`0.5.1.0`、LegalCopyright=`Copyright © 2026 LIUYANG`、OriginalFilename=weread-rs.exe；Translation 0x0804,1200）；`find_rc()` 先 `where rc.exe` 再扫 `C:\Program Files (x86)\Windows Kits\10\bin\*\x64\rc.exe` 取版本号最大；`rc.exe /nologo /fo version.res version.rc` → `println!("cargo:rustc-link-arg-bins={res}")` 给 link.exe 嵌入；找不到/失败仅 `cargo:warning` 不挡构建。`Cargo.toml` version 升 `0.5.1`。
 - **验证**：新 exe 9,802,240 B（+1024 资源），`(Get-Item).VersionInfo` 六字段均有值（FileVersion 0.5.1.0、CompanyName LIUYANG、FileDescription 中文正常、Language 简体中文）；`Get-AuthenticodeSignature` 仍 `NotSigned`。
 - **签名决策**：老大 2026-12-28 选「先不签名」，将来若签发布者名用 `LIUYANG`（备选自签并本机信任 / 只签名不装信任 / 暂不签三选一）。
+
+
+## 2026-12-28 续：M11 改名 wereadCraft + 发布 GitHub（v0.6.0）
+
+- **改名（全套，除本地目录名）**：Cargo 包名 `wereadcraft`、`[[bin]] name = "wereadCraft"` → `wereadCraft.exe`；窗口标题 `wereadCraft · 微信读书`；登录页标题、CLI 帮助里的 exe 名；`session.rs` 数据目录 `%APPDATA%\wereadCraft\`（旧 `weread-rs` 目录的 session.json 已拷过去）；`build.rs` PE 资源 ProductName/FileDescription/OriginalFilename/InternalName=wereadCraft、版本 0.6.0.0；`scripts/build.ps1` 产物名；README 标题/正文清掉 PES 内部表述并加 M11；新增 MIT LICENSE；`Cargo.toml` 加 repository 指向 GitHub。
+- **本地目录改名被系统挡住**：`os.rename`/`MoveFileExW`/`git`? 全部返回「拒绝访问」；同父目录新建/改名其它目录正常、子项逐个 rename 全可、目录 ACL 与可改名的兄弟目录一致、CreateFile(DELETE) 能开、Restart Manager 无占用、进程 cwd 扫描无 `weread-rs` → 判定是残留句柄/受保护进程（未能定位），本地目录暂保持 `weread-rs`（不影响程序与仓库名）；后续可复制的方案：关机重启后再改名，或整树拷贝到 `wereadCraft` 后删旧（需绕开 deny-delete ACL）。
+- **环境变量名保持 `WEREAD_RS_*`**（`WEREAD_RS_DATA_DIR` 等），为兼容既有专家脚本未随改名切换，README 已注明。
+- **验证**：`wereadCraft.exe` VersionInfo = 0.6.0.0 / ProductName wereadCraft / FileDescription wereadCraft…；release 9,802,240 B sha256 ac7ae3c9…；启动窗口标题 `wereadCraft · 微信读书`、书架页正常渲染（PrintWindow 截图）；旧会话令牌已过期（`-2012 登录超时`，旧目录同结果），需用户重新扫码登录。
+- **GitHub**：仓库 `yliu117056954101-sketch/wereadCraft`（Public），已 push main；remote `origin`。

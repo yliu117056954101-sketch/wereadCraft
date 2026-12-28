@@ -91,12 +91,12 @@ BEGIN\r\n\
     BLOCK \"080404b0\"\r\n\
     BEGIN\r\n\
       VALUE \"CompanyName\", \"LIUYANG\"\r\n\
-      VALUE \"FileDescription\", \"weread-rs · 微信读书桌面客户端（原生 Rust）\"\r\n\
+      VALUE \"FileDescription\", \"wereadCraft · 微信读书桌面客户端（原生 Rust）\"\r\n\
       VALUE \"FileVersion\", \"{dotted}\"\r\n\
-      VALUE \"InternalName\", \"weread-rs\"\r\n\
+      VALUE \"InternalName\", \"wereadCraft\"\r\n\
       VALUE \"LegalCopyright\", \"Copyright © 2026 LIUYANG\"\r\n\
-      VALUE \"OriginalFilename\", \"weread-rs.exe\"\r\n\
-      VALUE \"ProductName\", \"weread-rs\"\r\n\
+      VALUE \"OriginalFilename\", \"wereadCraft.exe\"\r\n\
+      VALUE \"ProductName\", \"wereadCraft\"\r\n\
       VALUE \"ProductVersion\", \"{dotted}\"\r\n\
     END\r\n\
   END\r\n\

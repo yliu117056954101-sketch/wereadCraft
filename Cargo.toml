@@ -1,10 +1,16 @@
 [package]
-name = "weread-rs"
-version = "0.5.1"
+name = "wereadcraft"
+version = "0.6.0"
 edition = "2021"
 description = "纯原生 Rust 的微信读书 Windows 桌面客户端（egui/eframe，扫码登录）"
 license = "MIT"
+repository = "https://github.com/yliu117056954101-sketch/wereadCraft"
+readme = "README.md"
 publish = false
+
+[[bin]]
+name = "wereadCraft"
+path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard", "links"] }
