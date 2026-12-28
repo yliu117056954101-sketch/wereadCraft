@@ -67,6 +67,12 @@ pub struct BookItem {
     pub last_chapter_uid: Option<i64>,
     pub read_update_time: i64,
     pub category: String,
+    /// 封面直链（`https://.../t6_<bookId>.jpg`，约 250×358）。
+    pub cover: String,
+    /// 书籍格式：epub / txt / pdf …
+    pub format: String,
+    /// 累计阅读秒数（来自 bookProgress.readingTime）。
+    pub reading_time: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -97,7 +103,7 @@ pub async fn fetch_shelf(sess: &Session) -> Result<Shelf, String> {
     let map = get(sess, "/shelf/sync", &[]).await?;
 
     // bookProgress: 每本书的进度（可能缺失，缺失视为 0）
-    let mut progress: HashMap<String, (i64, Option<i64>)> = HashMap::new();
+    let mut progress: HashMap<String, (i64, Option<i64>, i64)> = HashMap::new();
     for p in map
         .get("bookProgress")
         .and_then(Value::as_array)
@@ -107,7 +113,14 @@ pub async fn fetch_shelf(sess: &Session) -> Result<Shelf, String> {
         let id = as_string(p.get("bookId"));
         if !id.is_empty() {
             let ch = p.get("chapterUid").and_then(Value::as_i64).filter(|v| *v > 0);
-            progress.insert(id, (as_i64(p.get("progress")), ch));
+            progress.insert(
+                id,
+                (
+                    as_i64(p.get("progress")),
+                    ch,
+                    as_i64(p.get("readingTime")),
+                ),
+            );
         }
     }
 
@@ -119,7 +132,8 @@ pub async fn fetch_shelf(sess: &Session) -> Result<Shelf, String> {
             continue;
         }
         let finished = as_i64(b.get("finishReading")) == 1;
-        let (raw_prog, last_chapter_uid) = progress.get(&book_id).copied().unwrap_or((0, None));
+        let (raw_prog, last_chapter_uid, reading_time) =
+            progress.get(&book_id).copied().unwrap_or((0, None, 0));
         let prog = if finished { 100 } else { raw_prog };
         books.push(BookItem {
             book_id,
@@ -130,6 +144,9 @@ pub async fn fetch_shelf(sess: &Session) -> Result<Shelf, String> {
             last_chapter_uid,
             read_update_time: as_i64(b.get("readUpdateTime")),
             category: as_string(b.get("category")),
+            cover: as_string(b.get("cover")),
+            format: as_string(b.get("format")),
+            reading_time,
         });
     }
     books.sort_by_key(|b| std::cmp::Reverse(b.read_update_time));

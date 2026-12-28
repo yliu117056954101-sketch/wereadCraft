@@ -76,6 +76,67 @@ impl ReaderTheme {
     }
 }
 
+
+/// 颜色线性混合（t=0 取 a，t=1 取 b）。
+pub fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let f = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    egui::Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// 把 egui 整体配色切到阅读主题，让书架/登录页的按钮、输入框、菜单也跟着换肤。
+pub fn apply_visuals(ctx: &egui::Context, theme: ReaderTheme) {
+    let mut v = if theme == ReaderTheme::Dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let bg = theme.bg();
+    let fg = theme.fg();
+    let card = theme.bar_bg();
+    let accent = theme.accent();
+    let faint = mix_color(bg, fg, 0.12);
+    let hover_bg = mix_color(bg, accent, 0.24);
+    let active_bg = mix_color(bg, accent, 0.38);
+
+    v.panel_fill = bg;
+    v.window_fill = bg;
+    v.extreme_bg_color = card;
+    v.faint_bg_color = card;
+    v.hyperlink_color = accent;
+    v.selection.bg_fill = accent.gamma_multiply(0.40);
+    v.selection.stroke = egui::Stroke::new(1.0, fg);
+
+    v.widgets.noninteractive.bg_fill = bg;
+    v.widgets.noninteractive.weak_bg_fill = bg;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, faint);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, fg);
+    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
+
+    for w in [&mut v.widgets.inactive, &mut v.widgets.open] {
+        w.bg_fill = card;
+        w.weak_bg_fill = card;
+        w.bg_stroke = egui::Stroke::new(1.0, faint);
+        w.fg_stroke = egui::Stroke::new(1.0, fg);
+        w.corner_radius = egui::CornerRadius::same(6);
+    }
+    v.widgets.hovered.bg_fill = hover_bg;
+    v.widgets.hovered.weak_bg_fill = hover_bg;
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, fg);
+    v.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+    v.widgets.active.bg_fill = active_bg;
+    v.widgets.active.weak_bg_fill = active_bg;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, accent);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, fg);
+    v.widgets.active.corner_radius = egui::CornerRadius::same(6);
+
+    ctx.set_visuals(v);
+}
+
 /// 换章/重建版式后希望落到哪一页。
 #[derive(Clone, Copy)]
 pub enum PendingPage {
@@ -700,16 +761,17 @@ impl App {
                 theme.bar_bg(),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
                 ui.horizontal_centered(|ui| {
                     if ui.button("← 书架").clicked() {
                         action = Action::Back;
                     }
                     let cur_title = cur_idx
                         .and_then(|i| toc_snap.get(i))
-                        .map(|(t, _)| truncate_title(t, 10))
+                        .map(|(t, _)| truncate_title(t, 8))
                         .unwrap_or_else(|| "目录".to_string());
                     egui::ComboBox::from_id_salt("toc_combo")
-                        .width(150.0)
+                        .width(118.0)
                         .selected_text(format!("目录：{}", cur_title))
                         .show_ui(ui, |ui| {
                             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {

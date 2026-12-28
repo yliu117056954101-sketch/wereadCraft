@@ -11,14 +11,16 @@ mod api;
 mod login;
 mod reader_ui;
 mod session;
+mod shelf_ui;
 mod web;
 
 use api::{BookItem, Chapter, Shelf};
 use eframe::egui;
 use login::{QrStatus, QrStart};
 use reader_ui::{PageAnim, PageLayout, PendingPage, ReaderTheme};
+use shelf_ui::ShelfSort;
 use session::Session;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -272,7 +274,18 @@ struct App {
     shelf_rx: Receiver<(u64, Result<Shelf, String>)>,
     shelf_gen: u64,
     shelf: ShelfState,
-    selected: Option<BookItem>,
+    shelf_query: String,
+    shelf_sort: ShelfSort,
+    // 书架封面（懒加载 + LRU 缓存）
+    cover_tx: Sender<(String, Result<web::ImageData, String>)>,
+    cover_rx: Receiver<(String, Result<web::ImageData, String>)>,
+    covers: HashMap<String, egui::TextureHandle>,
+    cover_order: VecDeque<String>,
+    cover_pending: HashSet<String>,
+    cover_failed: HashSet<String>,
+    cover_sem: Arc<tokio::sync::Semaphore>,
+    // 当前生效的 egui 配色对应主题（变了才 set_visuals）
+    applied_theme: Option<ReaderTheme>,
     // 阅读器
     reader_tx: Sender<(u64, ReaderEvent)>,
     reader_rx: Receiver<(u64, ReaderEvent)>,
@@ -290,6 +303,7 @@ impl App {
         let (login_tx, login_rx) = channel();
         let (shelf_tx, shelf_rx) = channel();
         let (reader_tx, reader_rx) = channel();
+        let (cover_tx, cover_rx) = channel();
         let rt = tokio::runtime::Runtime::new().expect("创建 tokio 运行时失败");
         let session = session::load();
         let prefs = session::load_prefs();
@@ -308,7 +322,16 @@ impl App {
             shelf_rx,
             shelf_gen: 0,
             shelf: ShelfState::None,
-            selected: None,
+            shelf_query: String::new(),
+            shelf_sort: ShelfSort::Recent,
+            cover_tx,
+            cover_rx,
+            covers: HashMap::new(),
+            cover_order: VecDeque::new(),
+            cover_pending: HashSet::new(),
+            cover_failed: HashSet::new(),
+            cover_sem: Arc::new(tokio::sync::Semaphore::new(6)),
+            applied_theme: None,
             reader_tx,
             reader_rx,
             reader_gen: 0,
@@ -540,7 +563,6 @@ impl App {
     fn logout(&mut self) {
         let _ = session::clear();
         self.session = None;
-        self.selected = None;
         self.shelf = ShelfState::None;
         self.shelf_gen += 1; // 让在途书架结果作废
         self.reader = None;
@@ -763,112 +785,59 @@ impl App {
                 }
             }
         }
-    }
 
-    fn ui_shelf(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.heading(egui::RichText::new("我的书架").size(22.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("退出登录").clicked() {
-                    self.logout();
-                }
-                if ui.button("刷新").clicked() {
-                    self.reload_shelf(ctx);
-                }
-            });
-        });
-        if let Some(sess) = &self.session {
-            ui.label(
-                egui::RichText::new(format!("账号 vid：{}", sess.vid))
-                    .size(12.0)
-                    .weak(),
-            );
-        }
-        ui.separator();
-
-        match &self.shelf {
-            ShelfState::None | ShelfState::Loading => {
-                ui.add_space(40.0);
-                ui.vertical_centered(|ui| {
-                    ui.spinner();
-                    ui.label("正在加载书架…");
-                });
-            }
-            ShelfState::Error(e) => {
-                ui.add_space(20.0);
-                ui.colored_label(egui::Color32::from_rgb(214, 72, 72), e.clone());
-                ui.add_space(8.0);
-                if ui.button("重试").clicked() {
-                    self.reload_shelf(ctx);
-                }
-            }
-            ShelfState::Ready(shelf) => {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "共 {} 本（接口 bookCount={}）",
-                        shelf.books.len(),
-                        shelf.book_count
-                    ))
-                    .size(12.0)
-                    .weak(),
-                );
-                ui.add_space(4.0);
-                let mut clicked: Option<BookItem> = None;
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for b in &shelf.books {
-                            let is_sel = self
-                                .selected
-                                .as_ref()
-                                .is_some_and(|s| s.book_id == b.book_id);
-                            let text = format!(
-                                "{}　·　{}　·　{}",
-                                b.title,
-                                if b.author.is_empty() { "佚名" } else { &b.author },
-                                if b.finished {
-                                    "已读完".to_string()
-                                } else if b.progress > 0 {
-                                    format!("已读 {}%", b.progress)
-                                } else {
-                                    "未读".to_string()
-                                }
-                            );
-                            if ui.selectable_label(is_sel, text).clicked() {
-                                clicked = Some(b.clone());
+        // 书架封面下载完成 → 建纹理并入缓存（LRU 90 张）
+        while let Ok((url, res)) = self.cover_rx.try_recv() {
+            self.cover_pending.remove(&url);
+            match res {
+                Ok(img) => {
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                        [img.width as usize, img.height as usize],
+                        &img.rgba,
+                    );
+                    let tex = ctx.load_texture(
+                        format!("cover:{}", url),
+                        ci,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    if self.covers.insert(url.clone(), tex).is_none() {
+                        self.cover_order.push_back(url);
+                        while self.cover_order.len() > 90 {
+                            if let Some(old) = self.cover_order.pop_front() {
+                                self.covers.remove(&old);
                             }
                         }
-                    });
-                if let Some(b) = clicked {
-                    self.selected = Some(b);
-                }
-                if let Some(s) = self.selected.clone() {
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "已选：《{}》 {}｜进度 {}%｜bookId {}",
-                            s.title,
-                            if s.author.is_empty() { "佚名" } else { &s.author },
-                            s.progress,
-                            s.book_id
-                        ))
-                        .size(13.0),
-                    );
-                    ui.add_space(4.0);
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new("开始阅读 / 继续阅读").size(15.0))
-                                .min_size(egui::vec2(200.0, 34.0)),
-                        )
-                        .clicked()
-                    {
-                        self.open_book(ctx, s);
                     }
+                }
+                Err(e) => {
+                    eprintln!("[cover] {} 失败: {}", url, e);
+                    self.cover_failed.insert(url);
                 }
             }
         }
     }
 
+    /// 请求下载一张封面（并发 6；已在缓存/在途/失败的不重复请求）。
+    fn ensure_cover(&mut self, ctx: &egui::Context, url: &str) {
+        if url.is_empty()
+            || self.covers.contains_key(url)
+            || self.cover_failed.contains(url)
+            || self.cover_pending.contains(url)
+        {
+            return;
+        }
+        self.cover_pending.insert(url.to_string());
+        let tx = self.cover_tx.clone();
+        let sem = self.cover_sem.clone();
+        let url2 = url.to_string();
+        let ctx2 = ctx.clone();
+        self.rt.spawn(async move {
+            let _permit = sem.acquire_owned().await.ok();
+            let res = web::download_image(&url2).await;
+            let _ = tx.send((url2, res));
+            ctx2.request_repaint();
+        });
+    }
 
     fn ui_login(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.vertical_centered(|ui| {
@@ -967,6 +936,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.applied_theme != Some(self.theme) {
+            reader_ui::apply_visuals(&ctx, self.theme);
+            self.applied_theme = Some(self.theme);
+        }
         self.poll_events(&ctx);
         self.maybe_report_progress(&ctx);
 
@@ -978,14 +951,21 @@ impl eframe::App for App {
                     self.ui_reader(ui, &ctx);
                 });
         } else {
-            // 书架/登录页：保留默认内边距
-            egui::CentralPanel::default().show(ui, |ui| {
-                if self.session.is_some() {
-                    self.ui_shelf(ui, &ctx);
-                } else {
-                    self.ui_login(ui, &ctx);
-                }
-            });
+            // 书架 / 登录页：跟随主题配色，留出统一的页边距
+            let margin = if self.session.is_some() {
+                egui::Margin::symmetric(18, 14)
+            } else {
+                egui::Margin::same(18)
+            };
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(self.theme.bg()).inner_margin(margin))
+                .show(ui, |ui| {
+                    if self.session.is_some() {
+                        self.ui_shelf(ui, &ctx);
+                    } else {
+                        self.ui_login(ui, &ctx);
+                    }
+                });
         }
     }
 }

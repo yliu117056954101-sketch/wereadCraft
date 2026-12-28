@@ -24,20 +24,21 @@
 | 模块 | 文件 | 说明 |
 |---|---|---|
 | 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页；中文字体/宋体正文族 `reading` |
+| 书架页 | `src/shelf_ui.rs` | **封面网格**（封面懒加载 + LRU 90 张缓存 + 书名首字色块占位）；「最近在读」卡片（封面+进度条+继续阅读）；搜索书名/作者；排序 tab（最近阅读/阅读进度/书名）；单行三行文字卡（书名/作者/进度条+百分比/读完角标）；点封面直接开书；主题配色跟随 `settings.json` |
 | 阅读排版/翻页 | `src/reader_ui.rs` | **真分页**：整章用 egui 真实字体度量排成一个 `Galley` → 按可用高度切页；翻页＝切换行区间并平移绘制（190ms 滑动动画）；左 30% 上一页 / 右 30% 下一页 / 中间 40% 呼出菜单；键盘 `← →` `PageUp/PageDown/空格` 翻页、`+/-` 字号；4 主题（纸张/米黄/护眼/夜间）；页眉章节名+进度%、页脚页码+进度细线；跨章自动衔接；**插图块**（占位行 + 纹理绘制 + 异步下载解码，长边限 900×1600）；**字号/主题持久化**到 `settings.json`；后台预取下一章；开发 env `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER` |
 | 扫码登录 | `src/login.rs` | `/wxticket` → `qrconnect` → 本地二维码 → 长轮询 → `/login` 换令牌；`--probe` 只读探针 |
 | 会话 | `src/session.rs` | `%APPDATA%\weread-rs\session.json`（可用 `WEREAD_RS_DATA_DIR` 覆盖）；`--selftest-session` |
 | 移动端接口 | `src/api.rs` | `/shelf/sync` 书架、`/book/chapterInfos` 目录；`--shelf-probe` |
 | 网页正文/进度 | `src/web.rs` | `/web/login/session/init` 换 Cookie；`/web/reader/{b}k{c}` 取 `psvts`；`/web/book/chapter/e_0,1,3` 取正文分片并解码；`/web/getConfig` 取 readerToken；`/web/book/read` 上报进度；`html_to_content` 保留 `<img>` 占位（￼<url>）+ `download_image` 解码（png/jpeg/webp/gif）；**三级缓存**（会话 30min / psvts / 章节 LRU 12 章）+ 失效重试 |
 
-**运行**：直接双击 `deliverables\weread-rs.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架；点选书籍→「开始阅读 / 继续阅读」）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
+**运行**：直接双击 `deliverables\weread-rs.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
 **命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`（可加 `WEREAD_DUMP_TEXT/WEREAD_DUMP_HTML` 导出）、`--cache-probe <bookId> <chapterUid>`（同章取两次验证缓存）。
 **偏好持久化**：字号/主题保存在 `%APPDATA%\weread-rs\settings.json`（可用 `WEREAD_RS_DATA_DIR` 覆盖目录）；下次启动自动恢复。
 **构建**：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release`（脚本内设 `RUSTC_STAGE=1`，原因见专家包 pitfalls 坑 3）。
 
-**已实测（2026-12-28）**：`--cache-probe 833599 29` 第 1 次 898 ms / 第 2 次 0 ms（html 9327 字节，缓存命中）；预置 `settings.json {font_size:20,theme:2}` 启动后页面为护眼绿、20px、同章重排 11 页（1 / 11）；扫码登录成功（vid 23472518，令牌落盘）；书架 163 本；`833599` 目录 27 章；章节 29 正文 2692 字按 476×719 窗排版为 **9 页**，第 1→2 页翻页截图核对（页眉「1 只做一件事」/右上 99%、页脚「1 / 9」→「2 / 9」、首行缩进与段距正常、翻页前后文字连续无漏行）；30 号章节正文解码 1165 字；进度上报 `succ:1`，`getProgress` 回读 chapterUid=29 / chapterIdx=4 / progress=99。 插图：封面章（uid 1）显示封面图并排版为 1/1（图片按版面宽度等比居中）；只打开书不写云端进度（回读 chapterOffset 保持 923），仅翻页/换章才上报；
+**已实测（2026-12-28）**：书架页新 UI：476×719 窗 3 列封面网格（书名/作者/进度条齐显示，读完有角标）、「最近在读」卡片显示《最重要的事，只有一件》99%、搜索框输入 `a` 过滤出 4 本、菜单弹出正常、点封面直接进阅读页并从 `← 书架` 返回、菜单切主题到「米黄」整页换肤；`cargo build --release` 产物 9,801,216 B；`--cache-probe 833599 29` 第 1 次 898 ms / 第 2 次 0 ms（html 9327 字节，缓存命中）；预置 `settings.json {font_size:20,theme:2}` 启动后页面为护眼绿、20px、同章重排 11 页（1 / 11）；扫码登录成功（vid 23472518，令牌落盘）；书架 163 本；`833599` 目录 27 章；章节 29 正文 2692 字按 476×719 窗排版为 **9 页**，第 1→2 页翻页截图核对（页眉「1 只做一件事」/右上 99%、页脚「1 / 9」→「2 / 9」、首行缩进与段距正常、翻页前后文字连续无漏行）；30 号章节正文解码 1165 字；进度上报 `succ:1`，`getProgress` 回读 chapterUid=29 / chapterIdx=4 / progress=99。 插图：封面章（uid 1）显示封面图并排版为 1/1（图片按版面宽度等比居中）；只打开书不写云端进度（回读 chapterOffset 保持 923），仅翻页/换章才上报；
 
-**已知限制**：① 只支持 EPUB 格式书籍正文（TXT 书走 `t_0/t_1`、PDF 未支持）；② 插图仅支持 `<img src="https://res.weread.qq.com/...">` 直链（样书封面实测可用；若插图走加密 tar 资源包则显示占位/失败），图片整块不跨页、不内嵌环绕；③ 进度上报的 `pr` 沿用书架进度百分比（`co` 按页起始字符偏移估算；打开书本身不写进度）；④ 无划线圈注/笔记；⑤ 缓存仅在进程内，重启后首次打开仍需约 0.9 秒。
+**已知限制**：① 只支持 EPUB 格式书籍正文（TXT 书走 `t_0/t_1`、PDF 未支持）；② 插图仅支持 `<img src="https://res.weread.qq.com/...">` 直链（样书封面实测可用；若插图走加密 tar 资源包则显示占位/失败），图片整块不跨页、不内嵌环绕；③ 进度上报的 `pr` 沿用书架进度百分比（`co` 按页起始字符偏移估算；打开书本身不写进度）；④ 无划线圈注/笔记；书架无封面大图预览/无自定义分类；⑤ 缓存仅在进程内，重启后首次打开仍需约 0.9 秒。
 
 ## 三、参考项目（只读借鉴协议与思路，不复制其源码）
 
@@ -78,4 +79,5 @@
 - [x] M5 打包发布：`deliverables/weread-rs.exe`（release 8.7 MB）
 - [x] M6 看书效果（2026-12-28）：真分页排版 + 翻页（点击分区/键盘/滑动动画）+ 4 主题 + 字号 + 页眉页脚 + 跨章衔接 + 翻页进度防抖上报
 - [x] M7 体验优化（2026-12-28）：三级缓存 + 下一章预取 + 字号/主题持久化（`settings.json`）+ `--cache-probe`
+- [x] M9 书架视觉改版（2026-12-28）：封面网格（懒加载+LRU）、最近在读卡片、搜索、排序 tab、主题跟随（`egui::Visuals` 换肤）、点封面直接开书；发布 v0.5.0
 - [x] M8 插图与进度修正（2026-12-28）：`html_to_content` 提取 `<img>` 直链 → 异步下载解码 → 分页占位行 + 纹理绘制（封面实测 1/1）；去掉排版末尾换行避免空白尾页；打开书不再上报（保留云端续读位置），仅翻页/换章上报

@@ -64,3 +64,15 @@
 - **插图链路**：`web::html_to_content`（输出占位行 `U+FFFC + url`）；`web::download_image`（reqwest GET + image crate 解码 png/jpeg/webp/gif，超 900×1600 先 thumbnail）→ `ReaderEvent::Chapter.images`（RGBA）→ `ctx.load_texture` 存 `ReaderState.images`、`image_dims` 供分页；`build_page_layout` 每张图追加一个 U+200B 空行占位（line_height = 显示高 + 20），显示缩放 `min(内容宽/imgW, 0.80*页高/imgH, 1.0)` 居中；渲染按 `ImageBlock{url,row,w,h}` 在占位行画 `painter.image`（缺纹理画占位框）；滑动动画用 `draw_page(page, dx)` 统一画文字+图。
 - **修 Bug**：① 排版末尾 `\n` 会多出空行→末页后多一空白页（封面 1/2）→ 组完 job 去尾换行并裁最后 section；② 打开书即上报会把云端 chapterOffset 改成 0、试封面还把 chapterUid 写成 1 → 去掉 load 时上报，改 `report_after_load`（仅换章/目录跳转置 true，布局建好后取当前页 offset 置 pending_report）；已把进度恢复为 chapterUid 29 / chapterIdx 4 / chapterOffset 923 / progress 99，之后回读确认开门不变；③ 封面类章节不作为进度上报（1 页也不触发翻页）。
 - **实测**：封面章（833599 uid 1）显示封面图、页脚 1/1；正文章 29 仍 1/9；`cargo test` 6/6；release v0.4.0 9,590,784 B sha256 050198ee…。
+
+
+## 2026-12-28 续：M9 书架视觉改版（封面网格 + 最近在读 + 搜索/排序 + 主题换肤）
+
+- **动机**：老大问「书架是否太素了？」——旧书架是纯文字 `selectable_label` 列表（标题·作者·进度%），无封面、无排序/搜索。查 `/shelf/sync` 发现每本书自带 `cover`（`https://cdn.weread.qq.com/.../t6_<id>.jpg` 或 `wfqqreader...`，实测 250×358、27KB）、`category`、`format`、`bookProgress.readingTime`，可支撑富卡片。
+- **数据（`src/api.rs`）**：`BookItem` 新增 `cover`、`format`、`reading_time`（bookProgress.readingTime）。
+- **书架 UI（新 `src/shelf_ui.rs`，从 main.rs 移出旧 `ui_shelf`）**：顶栏「书架」+ 搜索框（书名/作者小写包含过滤）+ `···` 菜单（刷新/主题切换/账号 vid/退出登录）；排序 tab（最近阅读/阅读进度/书名，选中项下划 accnet 线）；「最近在读」卡片（最近 read_update_time 且 0<progress<100 的书，封面 68×94 + 标题/作者/进度条/百分比 + 继续阅读›，点击开书）；`ScrollArea::show_viewport` 虚拟化封面网格（列数 `round((avail+14)/144).clamp(2,6)`，封面宽高比 1.42，卡下三行：书名 13px/作者 11px/进度条+% 或「未读」/「已读完」；读完右上角标）；点封面直接 `open_book`（放弃旧「选中→按钮」两步）；空结果提示「没有找到匹配的书」。
+- **封面懒加载**：`App.cover_tx/rx` + `covers: HashMap<url, TextureHandle>` + `cover_order` LRU 90 + `cover_pending/cover_failed`；`ensure_cover()` 用 `tokio::sync::Semaphore(6)` 限并发，`download_image` 解码后 `ctx.load_texture("cover:...")`；未到图时画按书名哈希取色的色块 + 书名首字，避免空白。
+- **主题换肤**：`reader_ui::apply_visuals(ctx, theme)`（Visuals light/dark 基座 + panel/window/extreme_bg + widgets 各态 bg/fg/border/corner + selection），`App::ui` 在主题变化时调用一次；书架/登录页背景、按钮、输入框、菜单全部跟随 `settings.json` 的主题。
+- **顺手修**：阅读页顶部控件栏在窄窗（396 宽实测）溢出（「收起」被截断）→ item_spacing.x=5、ComboBox 150→118、目录标题截 8 字。
+- **实测（release v0.5.0，476×719）**：3 列封面网格 + 最近在读卡片 + 「共 163 本」；搜索输入 `a` 过滤出 4 本（含 IME 候选条）；点封面进阅读页（1/9）点中间呼出菜单点「← 书架」返回；`···` 菜单弹出 4 项；切主题到「米黄」整页变米黄；396×719 窄窗 2 列封面正常、阅读页 11 页重排。`cargo test` 6/6。发布物 9,801,216 B sha256 abc5ac0a…。
+- **未做**：封面大图预览、自定义分类/分组、最近读完/在读分区。
