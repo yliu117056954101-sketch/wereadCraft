@@ -92,4 +92,4 @@
 - **本地目录改名被系统挡住**：`os.rename`/`MoveFileExW`/`git`? 全部返回「拒绝访问」；同父目录新建/改名其它目录正常、子项逐个 rename 全可、目录 ACL 与可改名的兄弟目录一致、CreateFile(DELETE) 能开、Restart Manager 无占用、进程 cwd 扫描无 `weread-rs` → 判定是残留句柄/受保护进程（未能定位），本地目录暂保持 `weread-rs`（不影响程序与仓库名）；后续可复制的方案：关机重启后再改名，或整树拷贝到 `wereadCraft` 后删旧（需绕开 deny-delete ACL）。
 - **环境变量名保持 `WEREAD_RS_*`**（`WEREAD_RS_DATA_DIR` 等），为兼容既有专家脚本未随改名切换，README 已注明。
 - **验证**：`wereadCraft.exe` VersionInfo = 0.6.0.0 / ProductName wereadCraft / FileDescription wereadCraft…；release 9,802,240 B sha256 ac7ae3c9…；启动窗口标题 `wereadCraft · 微信读书`、书架页正常渲染（PrintWindow 截图）；旧会话令牌已过期（`-2012 登录超时`，旧目录同结果），需用户重新扫码登录。
-- **GitHub**：仓库 `yliu117056954101-sketch/wereadCraft`（Public），已 push main；remote `origin`。
+- **GitHub（已发布）**：仓库 `yliu117056954101-sketch/wereadCraft`（Public，MIT），`main` 已 push（2026-12-28 21:36，顶提交 `d6ceb8a`）；remote `origin`=https://github.com/yliu117056954101-sketch/wereadCraft.git。凭据：env GITHUB_TOKEN 只读（建仓 404），改用 GCM `git credential-manager github login` 浏览器 OAuth（用户授权，gho_，gist/repo/workflow）建仓+推送。
