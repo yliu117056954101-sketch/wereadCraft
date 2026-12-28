@@ -1,6 +1,7 @@
 # Rust
 /target/
 /deliverables/*.exe
+/deliverables/wereadCraft-data/
 **/*.rs.bk
 
 # 本地敏感数据：会话令牌、缓存、日志

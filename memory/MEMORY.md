@@ -101,3 +101,11 @@
 - **改动（`src/main.rs`）**：新增 `is_auth_error(e)`（含 `401` / `会话已失效` / `登录超时` / `-2012`）与 `expire_session(hint)`（清 session 文件、清 shelf/reader、`login=Idle` 带提示）；`poll_events` 里书架 `Err` 与章节 `Err`（`expire_after` 标记后循环外触发）命中 auth 错误 → 自动切登录页；登录页 Idle 有提示文案时以橙色显示提示（替代默认说明）。封面章等业务错误仍走错误态，不误跳。
 - **验证**：工具会话启动新 exe → 6 秒内从 401 错误态自动跳到扫码登录页（截图先是登录页 + 老大点了登录显示二维码，扫码后报「写入会话失败 拒绝访问 os error 5」= 沙箱写 AppData 限制，不是登录协议问题）；`--probe` 实测 `/wxticket` → uuid 16 位 → 长轮询 408 正常。**结论：扫码本身正常，需老大自己双击启动 exe（不受沙箱写限制）登录**。
 - **产物**：`deliverables/wereadCraft.exe` 9,802,752 B sha256 769f32f6…，VersionInfo 0.6.1.0。
+
+
+## 2026-12-28 续：M13 会话写入多级兜底（v0.6.2）
+
+- **现场**：老大 explorer 启动的实例（0.6.1，pid 49084）扫码后仍报「写入会话失败: 拒绝访问 os error 5」。排查：exe 路径/版本正确；`%APPDATA%\wereadCraft` ACL 正常（yliu1 FullControl，icacls 复核）、.NET/系统脚本写该目录 OK；Defender CFA 关闭、无拦截事件；工具会话起的 exe 写 AppData/工作区/dev-session 全被拒（沙箱限制，不能当对照）。
+- **改动（src/session.rs）**：`candidate_dirs()` = WEREAD_RS_DATA_DIR 或 [%APPDATA%\wereadCraft, %LOCALAPPDATA%\wereadCraft, exe 旁 wereadCraft-data]；`save()` 逐个尝试并把含路径的首个错误回给 UI；`load()` 解析所有候选 **取 mtime 最新**（避免兜底后读到旧目录过期令牌）；`clear()` 尽力而为；prefs 同逻辑。
+- **实测**：`--selftest-session` 在工具沙箱内 AppData 拒绝、LOCALAPPDATA 拒绝 → 自动落到 `target/release/wereadCraft-data\session.json` → 回读一致 → 清除 OK（rc=0）。
+- **产物**：`deliverables/wereadCraft.exe` 9,812,480 B sha256 070e4ac8… FileVersion 0.6.2.0；`.gitignore` 加 `/deliverables/wereadCraft-data/`。旧实例 49084 已停，请老大重新双击 exe 扫码。

@@ -32,7 +32,7 @@
 
 **运行**：直接双击 `deliverables\wereadCraft.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录。登录过期（HTTP 401 / -2012 登录超时）时自动清会话并回到扫码登录页，并提示「登录已过期，请重新扫码登录」）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
 **命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`（可加 `WEREAD_DUMP_TEXT/WEREAD_DUMP_HTML` 导出）、`--cache-probe <bookId> <chapterUid>`（同章取两次验证缓存）。
-**偏好持久化**：字号/主题保存在 `%APPDATA%\wereadCraft\settings.json`（可用 `WEREAD_RS_DATA_DIR` 覆盖目录）；下次启动自动恢复。
+**数据目录（多级兜底）**：会话与偏好优先存 `%APPDATA%\wereadCraft\`；若被系统/安全策略拒绝写入，自动依次尝试 `%LOCALAPPDATA%\wereadCraft\`、exe 同目录 `wereadCraft-data\`（可用 `WEREAD_RS_DATA_DIR` 强制指定）；读取时取多个候选里最新的一份。
 **开发用环境变量**：保留 `WEREAD_RS_*` 前缀（`WEREAD_RS_DATA_DIR` / `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER`），为兼容既有专家脚本未随改名切换。
 **构建**：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release`（脚本内设 `RUSTC_STAGE=1`，原因见专家包 pitfalls 坑 3）。`build.rs` 在构建时生成 `version.rc` → 调 Windows SDK `rc.exe` 编译 → 以 `cargo:rustc-link-arg-bins` 把 `.res` 嵌入 exe（版本资源：公司 `LIUYANG`、产品 `weread-rs`、文件说明、文件/产品版本随 `Cargo.toml`）。
 
@@ -83,3 +83,4 @@
 - [x] M10 可执行文件元数据（2026-12-28）：`build.rs` 嵌入 PE 版本资源（公司 LIUYANG / 产品 wereadCraft / 说明 / 版本 0.5.1.0 / 版权）；「发布者」需 Authenticode 签名，暂未签；发布 v0.5.1
 - [x] M11 改名 wereadCraft + 开源发布（2026-12-28）：包名 `wereadcraft` / 二进制 `wereadCraft.exe` / 窗口标题 / `%APPDATA%\wereadCraft` 数据目录 / 版本资源统一为 wereadCraft（v0.6.0）；旧会话已迁移
 - [x] M12 登录态失效自动回登录页（2026-12-28）：书架/正文请求返回 HTTP 401 / -2012 时自动清会话并切到扫码登录页带提示（v0.6.1）
+- [x] M13 会话写入兜底（2026-12-28）：AppData 不可写时依次退到 `%LOCALAPPDATA%\wereadCraft`、exe 旁 `wereadCraft-data`；读取取最新会话；错误信息带出错路径（v0.6.2）
