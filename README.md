@@ -23,19 +23,20 @@
 
 | 模块 | 文件 | 说明 |
 |---|---|---|
-| 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页（目录/上下章/正文）；加载 Windows 中文字体 |
+| 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页；中文字体/宋体正文族 `reading` |
+| 阅读排版/翻页 | `src/reader_ui.rs` | **真分页**：整章用 egui 真实字体度量排成一个 `Galley` → 按可用高度切页（每页内容高度 ≤ 版面高度）；翻页＝切换行区间并平移绘制（190ms 滑动动画）；左 30% 上一页 / 右 30% 下一页 / 中间 40% 呼出菜单；键盘 `← →` `PageUp/PageDown/空格` 翻页、`+/-` 字号；4 主题（纸张/米黄/护眼/夜间）；页眉章节名+进度%、页脚页码+进度细线；跨章自动衔接（末页下一页→下一章首页，首页上一页→上一章末页）；预留 `WEREAD_RS_AUTO_OPEN=<bookId>` |
 | 扫码登录 | `src/login.rs` | `/wxticket` → `qrconnect` → 本地二维码 → 长轮询 → `/login` 换令牌；`--probe` 只读探针 |
 | 会话 | `src/session.rs` | `%APPDATA%\weread-rs\session.json`（可用 `WEREAD_RS_DATA_DIR` 覆盖）；`--selftest-session` |
 | 移动端接口 | `src/api.rs` | `/shelf/sync` 书架、`/book/chapterInfos` 目录；`--shelf-probe` |
 | 网页正文/进度 | `src/web.rs` | `/web/login/session/init` 换 Cookie；`/web/reader/{b}k{c}` 取 `psvts`；`/web/book/chapter/e_0,1,3` 取正文分片并解码；`/web/getConfig` 取 readerToken；`/web/book/read` 上报进度 |
 
-**运行**：直接双击 `deliverables\weread-rs.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架；点选书籍→「开始阅读 / 继续阅读」）。
+**运行**：直接双击 `deliverables\weread-rs.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架；点选书籍→「开始阅读 / 继续阅读」）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
 **命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`。
 **构建**：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release`（脚本内设 `RUSTC_STAGE=1`，原因见专家包 pitfalls 坑 3）。
 
-**已实测（2026-12-28）**：扫码登录成功（vid 23472518，令牌落盘）；书架 163 本；`833599` 目录 27 章；30 号章节正文解码 1165 字；进度上报 `succ:1`，`getProgress` 回读 chapterUid=29 / chapterIdx=4 / progress=99。
+**已实测（2026-12-28）**：扫码登录成功（vid 23472518，令牌落盘）；书架 163 本；`833599` 目录 27 章；章节 29 正文 2692 字按 476×719 窗排版为 **9 页**，第 1→2 页翻页截图核对（页眉「1 只做一件事」/右上 99%、页脚「1 / 9」→「2 / 9」、首行缩进与段距正常、翻页前后文字连续无漏行）；30 号章节正文解码 1165 字；进度上报 `succ:1`，`getProgress` 回读 chapterUid=29 / chapterIdx=4 / progress=99。
 
-**已知限制（首版）**：① 只支持 EPUB 格式书籍正文（TXT 书走 `t_0/t_1`、PDF 未支持）；② 每开一章重新初始化网页会话并取 `psvts`（未缓存，约 1~2 秒）；③ 进度上报固定为「当前章起点 + 沿用书架进度百分比」；④ 无分页/字号/主题设置。
+**已知限制**：① 只支持 EPUB 格式书籍正文（TXT 书走 `t_0/t_1`、PDF 未支持）；② 每开一章重新初始化网页会话并取 `psvts`（未缓存，约 1~2 秒）；③ 进度上报的 `pr` 沿用书架进度百分比（`co` 已按页起始字符偏移估算上报）；④ 无插图排版（章节插图仅文本）、无划线圈注/笔记；⑤ 字号/主题选择不持久化。
 
 ## 三、参考项目（只读借鉴协议与思路，不复制其源码）
 
@@ -74,3 +75,4 @@
 - [x] M3 章节目录 + 正文阅读：目录下拉、上下章、正文解码
 - [x] M4 阅读进度：书架进度读取 + `/web/book/read` 上报（界面显示「进度已同步」）
 - [x] M5 打包发布：`deliverables/weread-rs.exe`（release 8.7 MB）
+- [x] M6 看书效果（2026-12-28）：真分页排版 + 翻页（点击分区/键盘/滑动动画）+ 4 主题 + 字号 + 页眉页脚 + 跨章衔接 + 翻页进度防抖上报

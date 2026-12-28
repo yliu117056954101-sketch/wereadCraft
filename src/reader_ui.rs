@@ -1,0 +1,705 @@
+//! 阅读页（真分页翻页，第一性原理实现）：
+//! 版式 = 可用宽高 + 字体度量；整章用 egui 真实字形排版成一个 `Galley`，
+//! 再按行高把行序列切成页（每页内容高度 ≤ 页面高度），一屏正好一页。
+//! 翻页 = 切换页区间并在同一 Galley 上平移绘制（带 190ms 横向滑动），
+//! 最后一页往后进入下一章，第一页往前回到上一章末页。
+
+use super::*;
+use eframe::egui;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReaderTheme {
+    Paper,
+    Warm,
+    Green,
+    Dark,
+}
+
+impl ReaderTheme {
+    pub fn bg(self) -> egui::Color32 {
+        match self {
+            ReaderTheme::Paper => egui::Color32::from_rgb(250, 248, 243),
+            ReaderTheme::Warm => egui::Color32::from_rgb(244, 232, 204),
+            ReaderTheme::Green => egui::Color32::from_rgb(206, 232, 208),
+            ReaderTheme::Dark => egui::Color32::from_rgb(24, 24, 27),
+        }
+    }
+    pub fn fg(self) -> egui::Color32 {
+        match self {
+            ReaderTheme::Paper => egui::Color32::from_rgb(32, 32, 34),
+            ReaderTheme::Warm => egui::Color32::from_rgb(58, 44, 28),
+            ReaderTheme::Green => egui::Color32::from_rgb(32, 50, 34),
+            ReaderTheme::Dark => egui::Color32::from_rgb(178, 174, 166),
+        }
+    }
+    pub fn sub(self) -> egui::Color32 {
+        match self {
+            ReaderTheme::Paper => egui::Color32::from_rgb(150, 146, 138),
+            ReaderTheme::Warm => egui::Color32::from_rgb(156, 130, 96),
+            ReaderTheme::Green => egui::Color32::from_rgb(110, 138, 112),
+            ReaderTheme::Dark => egui::Color32::from_rgb(116, 112, 106),
+        }
+    }
+    pub fn accent(self) -> egui::Color32 {
+        match self {
+            ReaderTheme::Paper => egui::Color32::from_rgb(176, 166, 146),
+            ReaderTheme::Warm => egui::Color32::from_rgb(196, 158, 98),
+            ReaderTheme::Green => egui::Color32::from_rgb(96, 152, 106),
+            ReaderTheme::Dark => egui::Color32::from_rgb(126, 122, 110),
+        }
+    }
+    pub fn bar_bg(self) -> egui::Color32 {
+        match self {
+            ReaderTheme::Paper => egui::Color32::from_rgb(238, 234, 226),
+            ReaderTheme::Warm => egui::Color32::from_rgb(232, 217, 186),
+            ReaderTheme::Green => egui::Color32::from_rgb(188, 220, 192),
+            ReaderTheme::Dark => egui::Color32::from_rgb(38, 38, 42),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            ReaderTheme::Paper => "纸张",
+            ReaderTheme::Warm => "米黄",
+            ReaderTheme::Green => "护眼",
+            ReaderTheme::Dark => "夜间",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            ReaderTheme::Paper => ReaderTheme::Warm,
+            ReaderTheme::Warm => ReaderTheme::Green,
+            ReaderTheme::Green => ReaderTheme::Dark,
+            ReaderTheme::Dark => ReaderTheme::Paper,
+        }
+    }
+}
+
+/// 换章/重建版式后希望落到哪一页。
+#[derive(Clone, Copy)]
+pub enum PendingPage {
+    Start,
+    End,
+    KeepRatio(f32),
+}
+
+/// 一章的分页结果。
+pub struct PageLayout {
+    pub galley: Arc<egui::Galley>,
+    /// 每页对应的行区间 [start_row, end_row)
+    pub pages: Vec<(usize, usize)>,
+    /// 每页起始处对应的正文字符偏移（按比例估算，用于上报进度）
+    pub page_offsets: Vec<usize>,
+    /// (chapter_uid, 宽, 高, 字号*10)
+    pub key: (i64, i32, i32, i32),
+}
+
+#[derive(Clone, Copy)]
+pub struct PageAnim {
+    pub dir: i8,
+    pub from_page: usize,
+    pub start: Instant,
+}
+
+/// 用 egui 真实字体度量把整章排成一个 Galley，再按可用高度切页。
+pub fn build_page_layout(
+    ctx: &egui::Context,
+    title: &str,
+    content: &str,
+    width: f32,
+    height: f32,
+    font_size: f32,
+    chapter_uid: i64,
+) -> PageLayout {
+    use egui::text::{LayoutJob, TextFormat};
+    use egui::{FontFamily, FontId};
+    let body_family = FontFamily::Name(Arc::from("reading"));
+    let body = TextFormat {
+        font_id: FontId::new(font_size, body_family.clone()),
+        color: egui::Color32::BLACK,
+        line_height: Some((font_size * 1.82).round()),
+        ..Default::default()
+    };
+    let gap = TextFormat {
+        font_id: FontId::new((font_size * 0.35).max(4.0), body_family),
+        color: egui::Color32::BLACK,
+        line_height: Some((font_size * 0.55).round()),
+        ..Default::default()
+    };
+
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let _ = title; // 章节正文自带标题行，不再重复拼接
+    let paras: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let last = paras.len().saturating_sub(1);
+    for (i, p) in paras.iter().enumerate() {
+        job.append(&format!("　　{}\n", p), 0.0, body.clone());
+        if i < last {
+            // 段间距：一个带极小行高的空白行
+            job.append("\u{00A0}\n", 0.0, gap.clone());
+        }
+    }
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+
+    let rows = &galley.rows;
+    let total_chars = galley.job.text.chars().count().max(1);
+    let content_chars = content.chars().count().max(1);
+    let mut pages: Vec<(usize, usize)> = Vec::new();
+    let mut page_offsets: Vec<usize> = Vec::new();
+    let mut chars_before = 0usize;
+    let mut i = 0usize;
+    while i < rows.len() {
+        let top = rows[i].pos.y;
+        let mut j = i;
+        while j < rows.len() {
+            let bottom = rows[j].pos.y + rows[j].row.size.y;
+            if j > i && bottom - top > height {
+                break;
+            }
+            j += 1;
+        }
+        if j == i {
+            j = i + 1;
+        }
+        let off =
+            (content_chars as f64 * (chars_before as f64 / total_chars as f64)).round() as usize;
+        page_offsets.push(off.min(content_chars));
+        pages.push((i, j));
+        for k in i..j {
+            chars_before +=
+                rows[k].row.glyphs.len() + if rows[k].ends_with_newline { 1 } else { 0 };
+        }
+        i = j;
+    }
+    if pages.is_empty() {
+        pages.push((0, 0));
+        page_offsets.push(0);
+    }
+    PageLayout {
+        galley,
+        pages,
+        page_offsets,
+        key: (
+            chapter_uid,
+            width.round() as i32,
+            height.round() as i32,
+            (font_size * 10.0).round() as i32,
+        ),
+    }
+}
+
+impl App {
+    /// 翻页防抖后上报进度（章节内偏移）。
+    pub fn maybe_report_progress(&mut self, ctx: &egui::Context) {
+        let prepared = {
+            let Some(r) = &mut self.reader else {
+                return;
+            };
+            let Some(off) = r.pending_report else {
+                return;
+            };
+            if !matches!(r.status, ReaderStatus::Ready) || r.anim.is_some() {
+                return;
+            }
+            if r.last_turn.elapsed() < Duration::from_millis(900) {
+                ctx.request_repaint_after(Duration::from_millis(250));
+                return;
+            }
+            r.pending_report = None;
+            let Some(ch) = r.current.and_then(|i| r.toc.get(i)).cloned() else {
+                return;
+            };
+            Some((
+                off,
+                self.session.clone(),
+                r.book.book_id.clone(),
+                r.book.progress,
+                ch,
+                r.chapter_started.elapsed().as_secs().clamp(1, 60) as i64,
+                self.reader_gen,
+            ))
+        };
+        let Some((off, sess, book_id, percent, ch, rt_secs, gen)) = prepared else {
+            return;
+        };
+        let Some(sess) = sess else {
+            return;
+        };
+        let tx = self.reader_tx.clone();
+        let ctx2 = ctx.clone();
+        self.rt.spawn(async move {
+            let res: Result<(), String> = async {
+                let ws = web::WebSession::init(&sess).await?;
+                ws.report_read(&book_id, ch.uid, ch.idx, off, percent, rt_secs)
+                    .await
+            }
+            .await;
+            let _ = tx.send((gen, ReaderEvent::Progress(res)));
+            ctx2.request_repaint();
+        });
+    }
+
+    pub fn ui_reader(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        enum Action {
+            None,
+            Back,
+            Goto(usize, PendingPage),
+            FontDelta(f32),
+            ThemeNext,
+            ToggleControls,
+            Retry,
+        }
+        let theme = self.theme;
+        let font_size = self.font_size;
+
+        let avail = ui.available_rect_before_wrap();
+        let (full_rect, page_resp) = ui.allocate_exact_size(avail.size(), egui::Sense::click());
+        ui.painter().rect_filled(full_rect, 0.0, theme.bg());
+
+        let margin_x = 30.0;
+        let top_h = 40.0;
+        let bottom_h = 36.0;
+        let content_rect = egui::Rect::from_min_max(
+            egui::pos2(full_rect.left() + margin_x, full_rect.top() + top_h),
+            egui::pos2(full_rect.right() - margin_x, full_rect.bottom() - bottom_h),
+        );
+        let w = content_rect.width().max(80.0);
+        let h = content_rect.height().max(80.0);
+
+        // ---- 键盘 ----
+        let (mut key_prev, mut key_next, mut key_zoom_in, mut key_zoom_out) =
+            (false, false, false, false);
+        ctx.input(|i| {
+            use egui::Key;
+            if i.key_pressed(Key::ArrowRight)
+                || i.key_pressed(Key::PageDown)
+                || i.key_pressed(Key::Space)
+                || i.key_pressed(Key::ArrowDown)
+            {
+                key_next = true;
+            }
+            if i.key_pressed(Key::ArrowLeft)
+                || i.key_pressed(Key::PageUp)
+                || i.key_pressed(Key::ArrowUp)
+            {
+                key_prev = true;
+            }
+            if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
+                key_zoom_in = true;
+            }
+            if i.key_pressed(Key::Minus) {
+                key_zoom_out = true;
+            }
+        });
+        if key_zoom_in {
+            self.font_size = (self.font_size + 1.0).min(30.0);
+        }
+        if key_zoom_out {
+            self.font_size = (self.font_size - 1.0).max(14.0);
+        }
+
+        let mut action = Action::None;
+        let mut nav_req: i8 = 0;
+
+        // ---- 主体绘制（借用 reader） ----
+        if let Some(r) = &mut self.reader {
+            // 点击页面：左 30% 上一页 / 右 30% 下一页 / 中间呼出菜单
+            if page_resp.clicked() {
+                if let Some(pos) = page_resp.interact_pointer_pos() {
+                    if pos.y > full_rect.top() + top_h && pos.y < full_rect.bottom() - bottom_h {
+                        let rel = (pos.x - full_rect.left()) / full_rect.width();
+                        if rel < 0.30 {
+                            nav_req = -1;
+                        } else if rel > 0.70 {
+                            nav_req = 1;
+                        } else {
+                            r.controls = !r.controls;
+                        }
+                    }
+                }
+            }
+            if key_prev {
+                nav_req = -1;
+            }
+            if key_next {
+                nav_req = 1;
+            }
+
+            // 1) 版式/尺寸/字号变化或刚加载完 → 重建分页
+            if matches!(r.status, ReaderStatus::Ready) && !r.content.is_empty() {
+                let uid = r
+                    .current
+                    .and_then(|i| r.toc.get(i))
+                    .map(|c| c.uid)
+                    .unwrap_or(0);
+                let title = r
+                    .current
+                    .and_then(|i| r.toc.get(i))
+                    .map(|c| c.title.clone())
+                    .unwrap_or_default();
+                let key = (
+                    uid,
+                    w.round() as i32,
+                    h.round() as i32,
+                    (font_size * 10.0).round() as i32,
+                );
+                let need_build = r.layout.as_ref().map(|l| l.key != key).unwrap_or(true);
+                if need_build {
+                    let old_ratio = r.layout.as_ref().and_then(|l| {
+                        if l.pages.is_empty() || l.galley.rows.is_empty() {
+                            None
+                        } else {
+                            let (s, _) = l.pages[r.page.min(l.pages.len() - 1)];
+                            Some(s as f32 / l.galley.rows.len() as f32)
+                        }
+                    });
+                    let new_layout = build_page_layout(ctx, &title, &r.content, w, h, font_size, uid);
+                    let n = new_layout.pages.len().max(1);
+                    let ratio = match r.pending_page {
+                        PendingPage::KeepRatio(x) => x,
+                        _ => old_ratio.unwrap_or(0.0),
+                    };
+                    let target = match r.pending_page {
+                        PendingPage::Start => 0,
+                        PendingPage::End => new_layout.pages.len().saturating_sub(1),
+                        PendingPage::KeepRatio(_) => {
+                            if new_layout.galley.rows.is_empty() {
+                                0
+                            } else {
+                                let want = (ratio * new_layout.galley.rows.len() as f32) as usize;
+                                new_layout
+                                    .pages
+                                    .iter()
+                                    .rposition(|(s, _)| *s <= want)
+                                    .unwrap_or(0)
+                            }
+                        }
+                    };
+                    r.page = target.min(n - 1);
+                    r.anim = None;
+                    let new_ratio =
+                        if new_layout.pages.is_empty() || new_layout.galley.rows.is_empty() {
+                            0.0
+                        } else {
+                            let (s, _) = new_layout.pages[r.page];
+                            s as f32 / new_layout.galley.rows.len() as f32
+                        };
+                    r.pending_page = PendingPage::KeepRatio(new_ratio);
+                    r.layout = Some(new_layout);
+                }
+            }
+
+            // 2) 翻页 / 跨章
+            if matches!(r.status, ReaderStatus::Ready) {
+                if let Some(layout) = &r.layout {
+                    let n = layout.pages.len();
+                    if n > 0 {
+                        if nav_req == 1 {
+                            if r.page + 1 < n {
+                                let from = r.page;
+                                r.page += 1;
+                                r.anim = Some(PageAnim {
+                                    dir: 1,
+                                    from_page: from,
+                                    start: Instant::now(),
+                                });
+                                r.last_turn = Instant::now();
+                                if let Some(&off) = layout.page_offsets.get(r.page) {
+                                    r.pending_report = Some(off as i64);
+                                }
+                            } else if let Some(cur) = r.current {
+                                if cur + 1 < r.toc.len() {
+                                    action = Action::Goto(cur + 1, PendingPage::Start);
+                                }
+                            }
+                        } else if nav_req == -1 {
+                            if r.page > 0 {
+                                let from = r.page;
+                                r.page -= 1;
+                                r.anim = Some(PageAnim {
+                                    dir: -1,
+                                    from_page: from,
+                                    start: Instant::now(),
+                                });
+                                r.last_turn = Instant::now();
+                                if let Some(&off) = layout.page_offsets.get(r.page) {
+                                    r.pending_report = Some(off as i64);
+                                }
+                            } else if let Some(cur) = r.current {
+                                if cur > 0 {
+                                    action = Action::Goto(cur - 1, PendingPage::End);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3) 动画计时
+            if let Some(a) = r.anim {
+                if a.start.elapsed() >= Duration::from_millis(190) {
+                    r.anim = None;
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+
+            // 4) 绘制当前页（或滑动过渡的两页）
+            let p = ui.painter().with_clip_rect(content_rect);
+            if matches!(r.status, ReaderStatus::Ready) {
+                if let Some(layout) = &r.layout {
+                    let g = layout.galley.clone();
+                    if let Some(a) = r.anim {
+                        let t = (a.start.elapsed().as_secs_f32() / 0.19).clamp(0.0, 1.0);
+                        let ease = 1.0 - (1.0 - t) * (1.0 - t);
+                        let dir = a.dir as f32;
+                        let wp = content_rect.width();
+                        if let Some(&(s, _)) = layout.pages.get(a.from_page) {
+                            let y = content_rect.top() - layout.galley.rows[s].pos.y;
+                            let x = content_rect.left() - dir * ease * wp;
+                            p.galley_with_override_text_color(
+                                egui::pos2(x, y),
+                                g.clone(),
+                                theme.fg(),
+                            );
+                        }
+                        if let Some(&(s, _)) = layout.pages.get(r.page.min(layout.pages.len() - 1))
+                        {
+                            let y = content_rect.top() - layout.galley.rows[s].pos.y;
+                            let x = content_rect.left() + dir * (1.0 - ease) * wp;
+                            p.galley_with_override_text_color(
+                                egui::pos2(x, y),
+                                g,
+                                theme.fg(),
+                            );
+                        }
+                    } else if let Some(&(s, _)) = layout.pages.get(r.page) {
+                        let y = content_rect.top() - layout.galley.rows[s].pos.y;
+                        p.galley_with_override_text_color(
+                            egui::pos2(content_rect.left(), y),
+                            g,
+                            theme.fg(),
+                        );
+                    }
+                }
+            } else {
+                let pt = ui.painter();
+                let msg = match &r.status {
+                    ReaderStatus::LoadingToc => "正在加载目录…",
+                    ReaderStatus::LoadingChapter => "正在加载正文…",
+                    ReaderStatus::Error(_) => "加载失败",
+                    ReaderStatus::Ready => "",
+                };
+                pt.text(
+                    full_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    msg,
+                    egui::FontId::proportional(16.0),
+                    theme.fg(),
+                );
+                if let ReaderStatus::Error(e) = &r.status {
+                    pt.text(
+                        egui::pos2(full_rect.center().x, full_rect.center().y + 26.0),
+                        egui::Align2::CENTER_CENTER,
+                        e,
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::from_rgb(200, 80, 80),
+                    );
+                }
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+
+            // 5) 页眉 / 页脚
+            let pt = ui.painter();
+            let chap_title = r
+                .current
+                .and_then(|i| r.toc.get(i))
+                .map(|c| c.title.clone())
+                .unwrap_or_default();
+            if !r.controls {
+                pt.text(
+                    egui::pos2(full_rect.left() + margin_x, full_rect.top() + 18.0),
+                    egui::Align2::LEFT_CENTER,
+                    chap_title,
+                    egui::FontId::proportional(12.0),
+                    theme.sub(),
+                );
+                pt.text(
+                    egui::pos2(full_rect.right() - margin_x, full_rect.top() + 18.0),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{}%", r.book.progress),
+                    egui::FontId::proportional(12.0),
+                    theme.sub(),
+                );
+            }
+            if let Some(layout) = &r.layout {
+                let total = layout.pages.len().max(1);
+                let frac = (r.page + 1) as f32 / total as f32;
+                pt.text(
+                    egui::pos2(full_rect.center().x, full_rect.bottom() - 18.0),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{} / {}", r.page + 1, total),
+                    egui::FontId::proportional(12.0),
+                    theme.sub(),
+                );
+                let bar = egui::Rect::from_min_size(
+                    egui::pos2(content_rect.left(), full_rect.bottom() - 7.0),
+                    egui::vec2(content_rect.width() * frac, 2.0),
+                );
+                pt.rect_filled(bar, 1.0, theme.accent());
+            }
+            if !r.sync_msg.is_empty() {
+                let color = if r.sync_msg.starts_with("进度已同步") {
+                    theme.sub()
+                } else {
+                    egui::Color32::from_rgb(200, 90, 80)
+                };
+                pt.text(
+                    egui::pos2(full_rect.left() + margin_x, full_rect.bottom() - 18.0),
+                    egui::Align2::LEFT_CENTER,
+                    &r.sync_msg,
+                    egui::FontId::proportional(11.0),
+                    color,
+                );
+            }
+        }
+
+        // ---- 菜单浮层 ----
+        let ctrl_snapshot = self.reader.as_ref().filter(|r| r.controls).map(|r| {
+            (
+                r.current,
+                r.toc
+                    .iter()
+                    .map(|c| (c.title.clone(), c.level))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        if let Some((cur_idx, toc_snap)) = ctrl_snapshot {
+            let bar_rect = egui::Rect::from_min_size(
+                full_rect.left_top() + egui::vec2(8.0, 5.0),
+                egui::vec2(full_rect.width() - 16.0, 34.0),
+            );
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    full_rect.left_top(),
+                    egui::vec2(full_rect.width(), 44.0),
+                ),
+                0.0,
+                theme.bar_bg(),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+                ui.horizontal_centered(|ui| {
+                    if ui.button("← 书架").clicked() {
+                        action = Action::Back;
+                    }
+                    let cur_title = cur_idx
+                        .and_then(|i| toc_snap.get(i))
+                        .map(|(t, _)| truncate_title(t, 10))
+                        .unwrap_or_else(|| "目录".to_string());
+                    egui::ComboBox::from_id_salt("toc_combo")
+                        .width(150.0)
+                        .selected_text(format!("目录：{}", cur_title))
+                        .show_ui(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                                if toc_snap.is_empty() {
+                                    ui.label("目录为空或加载中…");
+                                }
+                                for (i, (t, l)) in toc_snap.iter().enumerate() {
+                                    let indent = "  ".repeat((*l - 1).clamp(0, 3) as usize);
+                                    if ui
+                                        .selectable_label(
+                                            Some(i) == cur_idx,
+                                            format!("{}{}", indent, t),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Action::Goto(i, PendingPage::Start);
+                                    }
+                                }
+                            });
+                        });
+                    if ui.button("A-").clicked() {
+                        action = Action::FontDelta(-1.0);
+                    }
+                    if ui.button("A+").clicked() {
+                        action = Action::FontDelta(1.0);
+                    }
+                    if ui.button(theme.name()).clicked() {
+                        action = Action::ThemeNext;
+                    }
+                    if ui.button("收起").clicked() {
+                        action = Action::ToggleControls;
+                    }
+                });
+            });
+        }
+
+        // 错误状态：居中「重试」按钮
+        let is_error = self
+            .reader
+            .as_ref()
+            .is_some_and(|r| matches!(r.status, ReaderStatus::Error(_)));
+        if is_error {
+            let btn_rect = egui::Rect::from_center_size(
+                full_rect.center() + egui::vec2(0.0, 64.0),
+                egui::vec2(96.0, 32.0),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(btn_rect), |ui| {
+                if ui.button("重试").clicked() {
+                    action = Action::Retry;
+                }
+            });
+        }
+
+        // ---- 应用动作 ----
+        match action {
+            Action::None => {}
+            Action::Back => {
+                self.reader = None;
+                self.reader_gen += 1;
+                self.reload_shelf(ctx);
+            }
+            Action::Goto(i, target) => self.load_chapter(ctx, i, target),
+            Action::FontDelta(d) => {
+                self.font_size = (self.font_size + d).clamp(14.0, 30.0);
+            }
+            Action::ThemeNext => self.theme = self.theme.next(),
+            Action::ToggleControls => {
+                if let Some(r) = &mut self.reader {
+                    r.controls = !r.controls;
+                }
+            }
+            Action::Retry => {
+                let retry: Option<(bool, usize, BookItem)> = self.reader.as_ref().map(|r| {
+                    (r.toc.is_empty(), r.current.unwrap_or(0), r.book.clone())
+                });
+                match retry {
+                    Some((true, _, book)) => self.open_book(ctx, book),
+                    Some((false, i, _)) => {
+                        let ratio = self
+                            .reader
+                            .as_ref()
+                            .and_then(|r| {
+                                r.layout.as_ref().and_then(|l| {
+                                    if l.pages.is_empty() || l.galley.rows.is_empty() {
+                                        None
+                                    } else {
+                                        let (s, _) = l.pages[r.page.min(l.pages.len() - 1)];
+                                        Some(s as f32 / l.galley.rows.len() as f32)
+                                    }
+                                })
+                            })
+                            .unwrap_or(0.0);
+                        self.load_chapter(ctx, i, PendingPage::KeepRatio(ratio));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+}

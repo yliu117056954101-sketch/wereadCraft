@@ -1,21 +1,26 @@
 //! weread-rs：纯原生 Rust 的微信读书 Windows 桌面客户端（egui/eframe）。
 //!
-//! - M1：扫码登录（本地生成二维码 → 轮询 → 换令牌并保存会话）
-//! - M2：书架列表（`/shelf/sync`）
+//! - M1 扫码登录（本地二维码 → 长轮询 → 令牌落盘）
+//! - M2 书架（/shelf/sync）
+//! - M3 分页阅读（真分页：按版面宽高 + 真实字体度量把整章排成行→切页；点击/键盘翻页 + 滑动动画）
+//! - M4 进度同步（/web/book/read，翻页防抖上报）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
 mod login;
+mod reader_ui;
 mod session;
 mod web;
 
 use api::{BookItem, Chapter, Shelf};
 use eframe::egui;
 use login::{QrStatus, QrStart};
+use reader_ui::{PageAnim, PageLayout, PendingPage, ReaderTheme};
 use session::Session;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn main() -> eframe::Result<()> {
     // 会话存取自检：`weread-rs.exe --selftest-session`
@@ -105,6 +110,11 @@ fn main() -> eframe::Result<()> {
                 text.chars().count(),
                 text.chars().take(300).collect::<String>()
             );
+            if std::env::var("WEREAD_DUMP_TEXT").is_ok() {
+                let out = std::env::var("WEREAD_DUMP_TEXT").unwrap_or_default();
+                let _ = std::fs::write(&out, &text);
+                println!("[chapter-probe] 全文已写入 {}", out);
+            }
             Ok(())
         });
         match result {
@@ -175,8 +185,19 @@ struct ReaderState {
     current: Option<usize>,
     content: String,
     status: ReaderStatus,
-    scroll_reset: bool,
     sync_msg: String,
+    /// 菜单栏（目录/字号/主题/返回）是否展开
+    controls: bool,
+    layout: Option<PageLayout>,
+    page: usize,
+    pending_page: PendingPage,
+    anim: Option<PageAnim>,
+    /// 最近一次翻页/换章时间（进度上报防抖）
+    last_turn: Instant,
+    /// 待上报的章节内字符偏移
+    pending_report: Option<i64>,
+    /// 当前章阅读起始时间（用于上报 rt）
+    chapter_started: Instant,
 }
 
 enum ReaderEvent {
@@ -190,13 +211,7 @@ enum ReaderEvent {
         result: Result<String, String>,
         synced: Result<(), String>,
     },
-}
-
-enum ReaderAction {
-    None,
-    Back,
-    Goto(usize),
-    Retry,
+    Progress(Result<(), String>),
 }
 
 struct App {
@@ -217,6 +232,8 @@ struct App {
     reader_rx: Receiver<(u64, ReaderEvent)>,
     reader_gen: u64,
     reader: Option<ReaderState>,
+    font_size: f32,
+    theme: ReaderTheme,
     // 会话
     session: Option<Session>,
 }
@@ -249,6 +266,8 @@ impl App {
             reader_rx,
             reader_gen: 0,
             reader: None,
+            font_size: 18.0,
+            theme: ReaderTheme::Paper,
             session,
         };
         if app.session.is_some() {
@@ -335,14 +354,22 @@ impl App {
         let tx = self.reader_tx.clone();
         let ctx2 = ctx.clone();
         let book_id = book.book_id.clone();
+        let now = Instant::now();
         self.reader = Some(ReaderState {
             book,
             toc: Vec::new(),
             current: None,
             content: String::new(),
             status: ReaderStatus::LoadingToc,
-            scroll_reset: false,
             sync_msg: String::new(),
+            controls: false,
+            layout: None,
+            page: 0,
+            pending_page: PendingPage::Start,
+            anim: None,
+            last_turn: now,
+            pending_report: None,
+            chapter_started: now,
         });
         ctx.request_repaint();
         self.rt.spawn(async move {
@@ -352,7 +379,7 @@ impl App {
         });
     }
 
-    fn load_chapter(&mut self, ctx: &egui::Context, idx: usize) {
+    fn load_chapter(&mut self, ctx: &egui::Context, idx: usize, target: PendingPage) {
         let Some(sess) = self.session.clone() else {
             return;
         };
@@ -367,8 +394,14 @@ impl App {
         r.current = Some(idx);
         r.content.clear();
         r.status = ReaderStatus::LoadingChapter;
-        r.scroll_reset = true;
+        r.layout = None;
+        r.page = 0;
+        r.pending_page = target;
+        r.anim = None;
+        r.pending_report = None;
         r.sync_msg = String::new();
+        r.chapter_started = Instant::now();
+        r.last_turn = Instant::now();
         self.reader_gen += 1;
         let gen = self.reader_gen;
         let tx = self.reader_tx.clone();
@@ -382,7 +415,6 @@ impl App {
                         Ok(html) => Ok(web::html_to_text(&html)),
                         Err(e) => Err(e),
                     };
-                    // 正文取成功后上报进度（章节起点，进度沿用书架值）
                     let synced = if text.is_ok() {
                         ws.report_read(&book_id, ch.uid, ch.idx, 0, percent, 1).await
                     } else {
@@ -562,7 +594,7 @@ impl App {
                         }
                     }
                     if let Some(idx) = to_open {
-                        self.load_chapter(ctx, idx);
+                        self.load_chapter(ctx, idx, PendingPage::Start);
                     }
                 }
                 ReaderEvent::Chapter {
@@ -583,7 +615,7 @@ impl App {
                             Ok(text) => {
                                 r.content = text;
                                 r.status = ReaderStatus::Ready;
-                                r.scroll_reset = true;
+                                r.layout = None;
                                 r.sync_msg = match &synced {
                                     Ok(()) => "进度已同步".to_string(),
                                     Err(e) => {
@@ -597,6 +629,17 @@ impl App {
                                 r.status = ReaderStatus::Error(e);
                             }
                         }
+                    }
+                }
+                ReaderEvent::Progress(res) => {
+                    if let Some(r) = &mut self.reader {
+                        r.sync_msg = match res {
+                            Ok(()) => "进度已同步".to_string(),
+                            Err(e) => {
+                                eprintln!("[progress] 上报失败: {}", e);
+                                format!("进度同步失败：{}", e)
+                            }
+                        };
                     }
                 }
             }
@@ -708,158 +751,6 @@ impl App {
     }
 
 
-    fn ui_reader(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let mut action = ReaderAction::None;
-        if let Some(r) = &self.reader {
-            ui.horizontal(|ui| {
-                if ui.button("← 书架").clicked() {
-                    action = ReaderAction::Back;
-                }
-                ui.add_space(4.0);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&r.book.title).strong().size(16.0))
-                        .truncate(),
-                );
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                let cur_title = r
-                    .current
-                    .and_then(|i| r.toc.get(i))
-                    .map(|c| c.title.clone())
-                    .unwrap_or_else(|| "（加载中）".to_string());
-                egui::ComboBox::from_id_salt("toc_combo")
-                    .width(230.0)
-                    .selected_text(format!("目录：{}", cur_title))
-                    .show_ui(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(320.0)
-                            .show(ui, |ui| {
-                                if r.toc.is_empty() {
-                                    ui.label("目录为空或加载中…");
-                                }
-                                for (i, c) in r.toc.iter().enumerate() {
-                                    let indent = "  ".repeat((c.level.saturating_sub(1)).clamp(0, 3) as usize);
-                                    let label = format!("{}{}", indent, c.title);
-                                    if ui
-                                        .selectable_label(Some(i) == r.current, label)
-                                        .clicked()
-                                    {
-                                        action = ReaderAction::Goto(i);
-                                    }
-                                }
-                            });
-                    });
-                if let Some(cur) = r.current {
-                    ui.label(
-                        egui::RichText::new(format!("{}/{}", cur + 1, r.toc.len()))
-                            .size(12.0)
-                            .weak(),
-                    );
-                }
-                if !r.sync_msg.is_empty() {
-                    let color = if r.sync_msg.starts_with("进度已同步") {
-                        egui::Color32::from_rgb(46, 160, 67)
-                    } else {
-                        egui::Color32::from_rgb(214, 72, 72)
-                    };
-                    ui.label(egui::RichText::new(&r.sync_msg).size(11.0).color(color));
-                }
-            });
-            ui.horizontal(|ui| {
-                let can_prev = r.current.is_some_and(|i| i > 0);
-                let can_next = r
-                    .current
-                    .is_some_and(|i| i + 1 < r.toc.len());
-                if ui.add_enabled(can_prev, egui::Button::new("上一章")).clicked() {
-                    if let Some(i) = r.current {
-                        action = ReaderAction::Goto(i - 1);
-                    }
-                }
-                if ui.add_enabled(can_next, egui::Button::new("下一章")).clicked() {
-                    if let Some(i) = r.current {
-                        action = ReaderAction::Goto(i + 1);
-                    }
-                }
-                if matches!(r.status, ReaderStatus::Error(_)) && ui.button("重试").clicked() {
-                    action = ReaderAction::Retry;
-                }
-            });
-            ui.separator();
-            let mut sa = egui::ScrollArea::vertical()
-                .id_salt("reader_scroll")
-                .auto_shrink([false, false]);
-            if r.scroll_reset {
-                sa = sa.vertical_scroll_offset(0.0);
-            }
-            sa.show(ui, |ui| match &r.status {
-                ReaderStatus::LoadingToc => {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| {
-                        ui.spinner();
-                        ui.label("正在加载目录…");
-                    });
-                }
-                ReaderStatus::LoadingChapter => {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| {
-                        ui.spinner();
-                        ui.label("正在加载正文…");
-                    });
-                }
-                ReaderStatus::Error(e) => {
-                    ui.add_space(16.0);
-                    ui.colored_label(egui::Color32::from_rgb(214, 72, 72), e.clone());
-                }
-                ReaderStatus::Ready => {
-                    if let Some(i) = r.current {
-                        if let Some(c) = r.toc.get(i) {
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(&c.title)
-                                    .size(20.0)
-                                    .strong(),
-                            );
-                            ui.add_space(10.0);
-                        }
-                    }
-                    for line in r.content.lines() {
-                        if line.trim().is_empty() {
-                            continue;
-                        }
-                        ui.add(egui::Label::new(egui::RichText::new(line).size(16.0)));
-                        ui.add_space(6.0);
-                    }
-                    ui.add_space(30.0);
-                }
-            });
-        }
-        if let Some(r) = &mut self.reader {
-            if r.scroll_reset && matches!(r.status, ReaderStatus::Ready) {
-                r.scroll_reset = false;
-            }
-        }
-        match action {
-            ReaderAction::None => {}
-            ReaderAction::Back => {
-                self.reader = None;
-                self.reader_gen += 1;
-                self.reload_shelf(ctx);
-            }
-            ReaderAction::Goto(i) => self.load_chapter(ctx, i),
-            ReaderAction::Retry => {
-                let retry: Option<(bool, usize, BookItem)> = self.reader.as_ref().map(|r| {
-                    (r.toc.is_empty(), r.current.unwrap_or(0), r.book.clone())
-                });
-                match retry {
-                    Some((true, _, book)) => self.open_book(ctx, book),
-                    Some((false, i, _)) => self.load_chapter(ctx, i),
-                    None => {}
-                }
-            }
-        }
-    }
-
     fn ui_login(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.vertical_centered(|ui| {
             ui.add_space(20.0);
@@ -958,30 +849,38 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_events(&ctx);
+        self.maybe_report_progress(&ctx);
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            if self.session.is_some() && self.reader.is_some() {
-                self.ui_reader(ui, &ctx);
-            } else if self.session.is_some() {
-                self.ui_shelf(ui, &ctx);
-            } else {
-                self.ui_login(ui, &ctx);
-            }
-        });
+        let fill = if self.reader.is_some() {
+            self.theme.bg()
+        } else {
+            egui::Color32::from_rgb(18, 18, 21)
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(fill))
+            .show(ui, |ui| {
+                if self.session.is_some() && self.reader.is_some() {
+                    self.ui_reader(ui, &ctx);
+                } else if self.session.is_some() {
+                    self.ui_shelf(ui, &ctx);
+                } else {
+                    self.ui_login(ui, &ctx);
+                }
+            });
     }
 }
 
-/// 加载 Windows 自带中文字体（egui 默认字体不含 CJK）。
+/// 加载 Windows 自带中文字体（egui 默认字体不含 CJK），并建「宋体」正文字族 `reading`。
 fn setup_cjk_fonts(ctx: &egui::Context) {
-    let candidates = [
-        r"C:/Windows/Fonts/msyh.ttc",
-        r"C:/Windows/Fonts/simhei.ttf",
-        r"C:/Windows/Fonts/Deng.ttf",
-        r"C:/Windows/Fonts/simsun.ttc",
-    ];
-    for path in candidates {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut loaded_cjk = false;
+    for path in [
+        r"C://Windows//Fonts//msyh.ttc",
+        r"C://Windows//Fonts//simhei.ttf",
+        r"C://Windows//Fonts//Deng.ttf",
+        r"C://Windows//Fonts//simsun.ttc",
+    ] {
         if let Ok(bytes) = std::fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
             fonts
                 .font_data
                 .insert("cjk".to_owned(), egui::FontData::from_owned(bytes).into());
@@ -995,11 +894,42 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
                 .entry(egui::FontFamily::Monospace)
                 .or_default()
                 .push("cjk".to_owned());
-            ctx.set_fonts(fonts);
-            return;
+            loaded_cjk = true;
+            break;
         }
     }
-    eprintln!("[font] 未找到 Windows 中文字体，界面中文可能显示为方块");
+    if !loaded_cjk {
+        eprintln!("[font] 未找到 Windows 中文字体，界面中文可能显示为方块");
+        return;
+    }
+    let mut reading_family: Vec<String> = Vec::new();
+    for path in [
+        r"C://Windows//Fonts//simsun.ttc",
+        r"C://Windows//Fonts//simfang.ttf",
+        r"C://Windows//Fonts//simkai.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "reading_serif".to_owned(),
+                egui::FontData::from_owned(bytes).into(),
+            );
+            reading_family.push("reading_serif".to_owned());
+            break;
+        }
+    }
+    reading_family.push("cjk".to_owned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(Arc::from("reading")), reading_family);
+    ctx.set_fonts(fonts);
+}
+
+fn truncate_title(t: &str, n: usize) -> String {
+    if t.chars().count() <= n {
+        t.to_string()
+    } else {
+        format!("{}…", t.chars().take(n).collect::<String>())
+    }
 }
 
 /// 把二维码内容渲染为 egui 纹理（黑白方块图，带 2 模块静区）。

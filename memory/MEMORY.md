@@ -34,3 +34,12 @@
 - **M5 打包**：`cargo build --release`（`RUSTC_STAGE=1`）→ `deliverables/weread-rs.exe` 8.7 MB；`scripts/build.ps1` 封装构建；release exe 实测读取 `%APPDATA%\weread-rs\session.json` 并加载书架。
 - **环境踩坑**：① 沙箱会话内 cargo 的 proc-macro2/thiserror build script 删 probe 报「拒绝访问 os error 5」→ 设 `RUSTC_STAGE=1` 走 bootstrap 分支跳过探测；② 工具会话启动的 exe 向 `%APPDATA%` 写入被拒，验证期用 `WEREAD_RS_DATA_DIR` 指到项目 `data/dev-session`（gitignored），最终把已验证 session 复制到默认目录；③ egui 默认字体无 CJK，载入 `C:/Windows/Fonts/msyh.ttc`。
 - **验证**：`cargo test` 6/6 通过；debug/release 界面截图确认；探针 + 界面扫码双证。
+
+## 2026-12-28 续：真分页阅读（老大要求「像微信读书 app 一样翻页 / 第一性原理实现看书效果」）
+
+- **第一性原理拆解**：阅读＝文本在「版面宽高 + 字体度量」下的排版；一屏一页 = 把整章排成行后按页高切行区间；翻页 = 切换可见行区间（+过渡动画）；进度 = 页起点在章内的字符偏移。
+- **实现**（`src/reader_ui.rs`，main.rs 改接）：`build_page_layout()` 用 `LayoutJob` 一次排整章（宋体族 `reading`＝simsun + fallback cjk；正文 18px、行高 1.82em、首行全角双空格缩进、段间 0.55em 空行、页边距 30px、页眉 40px、页脚 36px），`ctx.fonts_mut(layout_job)` 得 `Galley`；按 `row.pos.y + row.size.y - page_top <= height` 切页；每页记录起始行与正文字符偏移（按行字数占比估算）。页面用 `painter.galley_with_override_text_color` 以 `content_rect.top - row.pos.y` 平移绘制 + clip，主题色不重建 galley。
+- **交互**：点击左 30%/右 30% 翻页、中间 40% 开关菜单；键盘 ←→/PageUp/PageDown/空格/↑↓ 翻页、+/- 或菜单 A-/A+ 调字号（14–30）；4 主题（纸张/米黄/护眼/夜间）；菜单含 ←书架、目录下拉、A-、A+、主题、收起；翻页 190ms ease-out 滑动动画（同章两页同时平移绘制）；末页下一页→下一章首页、首页上一页→上一章末页；目次/换章沿用 pending_page（Start/End/KeepRatio，窗口缩放/改字号按行占比保持位置）。
+- **进度**：翻页后 900ms 防抖上报 `/web/book/read`（co=页起始字符偏移估计、rt=本章停留秒数取 1..60、pr=书架进度）；`ReaderEvent::Progress` 更新左下「进度已同步/进度同步失败」。
+- **实测**：833599 章 29（2692 字）在 476×719 窗排成 **9 页**；截图核对第 1 页（页眉「1 只做一件事」/右上 99%、页脚 1/9、缩进段距正常）与模拟 → 键后第 2 页（2/9，正文「…他们对生命」→「这个话题展开…」与原文连续无漏行）；发现并移除正文重复的章标题拼接（章节正文自带标题行）。首次模拟按键前景窗口不匹配时脚本中止（未误发键）。
+- **限制**：插图章节仅文本；无划线圈注；pr 仍沿用书架进度；字号/主题不持久化；每章重取 psvts。
