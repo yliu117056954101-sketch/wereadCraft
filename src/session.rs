@@ -83,3 +83,43 @@ pub fn mask_token(token: &str) -> String {
     let prefix: String = token.chars().take(6).collect();
     format!("{}…（{} 字符）", prefix, token.chars().count())
 }
+
+/// 阅读偏好（字号 / 主题），落 `settings.json`（与 session.json 同目录）。
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub font_size: f32,
+    /// 0 纸张 1 米黄 2 护眼 3 夜间
+    pub theme: u8,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            font_size: 18.0,
+            theme: 0,
+        }
+    }
+}
+
+pub fn prefs_path() -> PathBuf {
+    session_dir().join("settings.json")
+}
+
+pub fn load_prefs() -> Prefs {
+    fs::read_to_string(prefs_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Prefs>(&t).ok())
+        .map(|p| Prefs {
+            font_size: p.font_size.clamp(14.0, 30.0),
+            theme: p.theme.min(3),
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_prefs(prefs: &Prefs) -> Result<(), String> {
+    let dir = session_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {}", e))?;
+    let json = serde_json::to_string_pretty(prefs).map_err(|e| format!("序列化配置失败: {}", e))?;
+    fs::write(dir.join("settings.json"), json).map_err(|e| format!("写入配置失败: {}", e))
+}

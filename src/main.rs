@@ -79,6 +79,37 @@ fn main() -> eframe::Result<()> {
     }
 
 
+    // 缓存探针：`weread-rs.exe --cache-probe <bookId> <chapterUid>`（同章取两次，验证缓存命中）
+    if let Some(pos) = std::env::args().position(|a| a == "--cache-probe") {
+        let args: Vec<String> = std::env::args().collect();
+        let book_id = args.get(pos + 1).cloned().unwrap_or_default();
+        let chapter_uid = args
+            .get(pos + 2)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let Some(sess) = session::load() else {
+            eprintln!("[cache-probe] 没有已保存的会话，请先扫码登录");
+            std::process::exit(1);
+        };
+        let rt = tokio::runtime::Runtime::new().expect("创建 tokio 运行时失败");
+        rt.block_on(async {
+            for round in 1..=2 {
+                let t = Instant::now();
+                let res = web::chapter_html_cached(&sess, &book_id, chapter_uid).await;
+                match res {
+                    Ok(h) => println!(
+                        "[cache-probe] 第 {} 次: {} ms, html {} 字节",
+                        round,
+                        t.elapsed().as_millis(),
+                        h.len()
+                    ),
+                    Err(e) => println!("[cache-probe] 第 {} 次失败: {}", round, e),
+                }
+            }
+        });
+        std::process::exit(0);
+    }
+
     // 章节探针：`weread-rs.exe --chapter-probe <bookId> <chapterUid>`
     if let Some(pos) = std::env::args().position(|a| a == "--chapter-probe") {
         let args: Vec<String> = std::env::args().collect();
@@ -103,6 +134,10 @@ fn main() -> eframe::Result<()> {
             }
             let ws = web::WebSession::init(&sess).await?;
             let html = ws.fetch_chapter_html(&book_id, chapter_uid).await?;
+            if let Ok(out) = std::env::var("WEREAD_DUMP_HTML") {
+                let _ = std::fs::write(&out, &html);
+                println!("[chapter-probe] HTML 已写入 {}", out);
+            }
             let text = web::html_to_text(&html);
             println!(
                 "[chapter-probe] html {} 字节 / 正文 {} 字，前 300 字：\n{}",
@@ -246,6 +281,7 @@ impl App {
         let (reader_tx, reader_rx) = channel();
         let rt = tokio::runtime::Runtime::new().expect("创建 tokio 运行时失败");
         let session = session::load();
+        let prefs = session::load_prefs();
         let mut app = App {
             rt,
             login_tx,
@@ -266,8 +302,13 @@ impl App {
             reader_rx,
             reader_gen: 0,
             reader: None,
-            font_size: 18.0,
-            theme: ReaderTheme::Paper,
+            font_size: prefs.font_size,
+            theme: match prefs.theme {
+                1 => ReaderTheme::Warm,
+                2 => ReaderTheme::Green,
+                3 => ReaderTheme::Dark,
+                _ => ReaderTheme::Paper,
+            },
             session,
         };
         if app.session.is_some() {
@@ -345,6 +386,16 @@ impl App {
     }
 
 
+    fn persist_prefs(&self) {
+        let prefs = session::Prefs {
+            font_size: self.font_size,
+            theme: self.theme as u8,
+        };
+        if let Err(e) = session::save_prefs(&prefs) {
+            eprintln!("[prefs] 保存失败: {}", e);
+        }
+    }
+
     fn open_book(&mut self, ctx: &egui::Context, book: BookItem) {
         let Some(sess) = self.session.clone() else {
             return;
@@ -408,28 +459,25 @@ impl App {
         let ctx2 = ctx.clone();
         ctx.request_repaint();
         self.rt.spawn(async move {
-            let ws_res = web::WebSession::init(&sess).await;
-            let (result, synced): (Result<String, String>, Result<(), String>) = match ws_res {
-                Ok(ws) => {
-                    let text = match ws.fetch_chapter_html(&book_id, ch.uid).await {
-                        Ok(html) => Ok(web::html_to_text(&html)),
-                        Err(e) => Err(e),
-                    };
-                    let synced = if text.is_ok() {
-                        ws.report_read(&book_id, ch.uid, ch.idx, 0, percent, 1).await
-                    } else {
-                        Ok(())
-                    };
-                    (text, synced)
+            // 章节正文走进程内缓存（网页会话 / psvts / 章节 HTML 三级缓存，第二遍打开即时）
+            let text_res = match web::chapter_html_cached(&sess, &book_id, ch.uid).await {
+                Ok(html) => Ok(web::html_to_text(&html)),
+                Err(e) => Err(e),
+            };
+            let synced = if text_res.is_ok() {
+                match web::cached_web_session(&sess).await {
+                    Ok(ws) => ws.report_read(&book_id, ch.uid, ch.idx, 0, percent, 1).await,
+                    Err(e) => Err(e),
                 }
-                Err(e) => (Err(e), Ok(())),
+            } else {
+                Ok(())
             };
             let _ = tx.send((
                 gen,
                 ReaderEvent::Chapter {
                     book_id,
                     uid: ch.uid,
-                    result,
+                    result: text_res,
                     synced,
                 },
             ));
@@ -616,6 +664,17 @@ impl App {
                                 r.content = text;
                                 r.status = ReaderStatus::Ready;
                                 r.layout = None;
+                                // 预取下一章正文入缓存（跨章翻页零等待）
+                                if let Some(cur) = r.current {
+                                    if let Some(next) = r.toc.get(cur + 1).cloned() {
+                                        if let Some(sess) = self.session.clone() {
+                                            let bid = r.book.book_id.clone();
+                                            self.rt.spawn(async move {
+                                                let _ = web::chapter_html_cached(&sess, &bid, next.uid).await;
+                                            });
+                                        }
+                                    }
+                                }
                                 r.sync_msg = match &synced {
                                     Ok(()) => "进度已同步".to_string(),
                                     Err(e) => {

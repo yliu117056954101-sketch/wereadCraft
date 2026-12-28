@@ -255,6 +255,7 @@ pub fn decode_chapter_parts(parts: &[String]) -> Result<String, String> {
 }
 
 /// 网页会话（Cookie 串，只保存在内存中，不落盘、不打印）。
+#[derive(Clone)]
 pub struct WebSession {
     pub cookie: String,
 }
@@ -333,6 +334,16 @@ impl WebSession {
             .ok_or_else(|| "getConfig 未返回 token".to_string())
     }
 
+    /// 缓存版阅读器 token（同一进程内只取一次）。
+    pub async fn fetch_reader_token_cached(&self) -> Result<String, String> {
+        if let Some(t) = cache().lock().await.reader_token.clone() {
+            return Ok(t);
+        }
+        let t = self.fetch_reader_token().await?;
+        cache().lock().await.reader_token = Some(t.clone());
+        Ok(t)
+    }
+
     /// 上报阅读进度：`POST /web/book/read`。
     ///
     /// - `chapter_idx`：目录序号（chapterInfos 的 chapterIdx，从 1 开始；服务端据 ci 更新 chapterIdx）
@@ -348,7 +359,7 @@ impl WebSession {
         percent: i64,
         read_time_secs: i64,
     ) -> Result<(), String> {
-        let token = self.fetch_reader_token().await?;
+        let token = self.fetch_reader_token_cached().await?;
         let pc = now_secs();
         let ps = pc - rand::thread_rng().gen_range(2..=10);
         let ts = now_millis();
@@ -446,9 +457,19 @@ impl WebSession {
         book_id: &str,
         chapter_uid: i64,
     ) -> Result<String, String> {
+        let ps = self.fetch_psvts(book_id, chapter_uid).await?;
+        self.fetch_chapter_html_with_ps(book_id, chapter_uid, &ps).await
+    }
+
+    /// 用已知 `psvts` 取正文（缓存命中时跳过 600KB 阅读页请求）。
+    pub async fn fetch_chapter_html_with_ps(
+        &self,
+        book_id: &str,
+        chapter_uid: i64,
+        ps: &str,
+    ) -> Result<String, String> {
         let enc_book = encode_reader_id(book_id);
         let enc_chapter = encode_reader_id(&chapter_uid.to_string());
-        let ps = self.fetch_psvts(book_id, chapter_uid).await?;
         let pc = encode_reader_id(&now_secs().to_string());
         let mut parts: Vec<String> = Vec::new();
         for index in [0usize, 1, 3] {
@@ -687,6 +708,115 @@ fn normalize_text(raw: &str) -> String {
         }
     }
     result.trim().to_string()
+}
+
+
+// ============================= 进程内缓存 =============================
+// 目的：阅读时避免每章重复「初始化网页会话 + 拉 600KB 阅读页取 psvts」；
+// 并缓存章节 HTML（LRU 12 章）与阅读器 token。只存在内存，不落盘、不打印。
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
+
+struct WebCache {
+    session: Option<(WebSession, std::time::Instant)>,
+    reader_token: Option<String>,
+    psvts: HashMap<(String, i64), String>,
+    chapters: HashMap<(String, i64), String>,
+    order: VecDeque<(String, i64)>,
+}
+
+const MAX_CACHED_CHAPTERS: usize = 12;
+const SESSION_TTL_SECS: u64 = 1800; // wr_skey 5400s，提前一半刷新
+
+fn cache() -> &'static Mutex<WebCache> {
+    static C: OnceLock<Mutex<WebCache>> = OnceLock::new();
+    C.get_or_init(|| {
+        Mutex::new(WebCache {
+            session: None,
+            reader_token: None,
+            psvts: HashMap::new(),
+            chapters: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
+}
+
+/// 进程内缓存的网页会话；超过 TTL 自动重建。
+pub async fn cached_web_session(sess: &Session) -> Result<WebSession, String> {
+    {
+        let c = cache().lock().await;
+        if let Some((ws, t)) = &c.session {
+            if t.elapsed().as_secs() < SESSION_TTL_SECS {
+                return Ok(ws.clone());
+            }
+        }
+    }
+    let ws = WebSession::init(sess).await?;
+    {
+        let mut c = cache().lock().await;
+        c.session = Some((ws.clone(), std::time::Instant::now()));
+        c.reader_token = None;
+    }
+    Ok(ws)
+}
+
+/// 清掉会话与 token（Cookie 失效时重试用）。
+pub async fn invalidate_web_session() {
+    let mut c = cache().lock().await;
+    c.session = None;
+    c.reader_token = None;
+}
+
+/// 取一章正文 HTML（带会话/psvts/章节三级缓存 + 首次失败自动换会话重试一次）。
+pub async fn chapter_html_cached(
+    sess: &Session,
+    book_id: &str,
+    chapter_uid: i64,
+) -> Result<String, String> {
+    let key = (book_id.to_string(), chapter_uid);
+    {
+        let c = cache().lock().await;
+        if let Some(html) = c.chapters.get(&key) {
+            return Ok(html.clone());
+        }
+    }
+    let ws = cached_web_session(sess).await?;
+    let psvts_cached = { cache().lock().await.psvts.get(&key).cloned() };
+    let ps = match psvts_cached {
+        Some(p) => p,
+        None => {
+            let p = ws.fetch_psvts(book_id, chapter_uid).await?;
+            cache().lock().await.psvts.insert(key.clone(), p.clone());
+            p
+        }
+    };
+    let html = match ws.fetch_chapter_html_with_ps(book_id, chapter_uid, &ps).await {
+        Ok(h) => h,
+        Err(first_err) => {
+            // Cookie 过期/会话失效：清会话、重新初始化、重新取 psvts 再试一次
+            invalidate_web_session().await;
+            let ws2 = cached_web_session(sess).await?;
+            let ps2 = ws2.fetch_psvts(book_id, chapter_uid).await?;
+            cache().lock().await.psvts.insert(key.clone(), ps2.clone());
+            ws2.fetch_chapter_html_with_ps(book_id, chapter_uid, &ps2)
+                .await
+                .map_err(|e| format!("{}（重试后仍失败: {}）", first_err, e))?
+        }
+    };
+    {
+        let mut c = cache().lock().await;
+        if c.chapters.insert(key.clone(), html.clone()).is_none() {
+            c.order.push_back(key);
+            while c.order.len() > MAX_CACHED_CHAPTERS {
+                if let Some(old) = c.order.pop_front() {
+                    c.chapters.remove(&old);
+                }
+            }
+        }
+    }
+    Ok(html)
 }
 
 #[cfg(test)]

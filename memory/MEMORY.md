@@ -43,3 +43,10 @@
 - **进度**：翻页后 900ms 防抖上报 `/web/book/read`（co=页起始字符偏移估计、rt=本章停留秒数取 1..60、pr=书架进度）；`ReaderEvent::Progress` 更新左下「进度已同步/进度同步失败」。
 - **实测**：833599 章 29（2692 字）在 476×719 窗排成 **9 页**；截图核对第 1 页（页眉「1 只做一件事」/右上 99%、页脚 1/9、缩进段距正常）与模拟 → 键后第 2 页（2/9，正文「…他们对生命」→「这个话题展开…」与原文连续无漏行）；发现并移除正文重复的章标题拼接（章节正文自带标题行）。首次模拟按键前景窗口不匹配时脚本中止（未误发键）。
 - **限制**：插图章节仅文本；无划线圈注；pr 仍沿用书架进度；字号/主题不持久化；每章重取 psvts。
+
+## 2026-12-28 续：M7 缓存/预取 + 字号主题持久化
+
+- **缓存（`src/web.rs`）**：`WebCache`（`OnceLock<tokio::sync::Mutex<…>>`，仅内存）：网页会话 30min TTL（wr_skey 5400s 提前一半）、`reader_token` 缓存、`psvts` map、章节 HTML LRU 12 章；`cached_web_session()`、`chapter_html_cached()`（命中顺序：章节→psvts→新会话；失败清会话换新重试一次）、`WebSession::fetch_reader_token_cached()`；`fetch_chapter_html` 拆为 wrapper + `fetch_chapter_html_with_ps(ps)` 避免重复取 psvts。`--cache-probe 833599 29` 实测第 1 次 898 ms / 第 2 次 0 ms（HTML 9327 B）。`load_chapter`、`maybe_report_progress` 改用缓存会话；章节加载成功后后台 `chapter_html_cached` 预取下一章（跨章零等待）。
+- **偏好持久化（`src/session.rs`）**：`Prefs { font_size, theme:u8 }` 落 `%APPDATA%\weread-rs\settings.json`（同目录受 `WEREAD_RS_DATA_DIR` 覆盖）；启动 `load_prefs()` 恢复字号(14–30)/主题；`ui_reader` 中缩放键/菜单 A±/主题切换置 `prefs_dirty` → `persist_prefs()`。实测：预置 `{font_size:20,theme:2}` 启动自动进书 → 护眼绿底、20px、同章重排为 11 页（1/11）。
+- **构建**：release v0.3.0 8,850,944 B sha256 50310305…；cargo test 6/6。
+- **仍未做**：插图渲染（`<img src="https://res.weread.qq.com/wrepub/…">` 封面为直链，正文插图需扩展分页模型为图文块）、划线笔记、TXT/PDF。

@@ -234,7 +234,7 @@ impl App {
         let ctx2 = ctx.clone();
         self.rt.spawn(async move {
             let res: Result<(), String> = async {
-                let ws = web::WebSession::init(&sess).await?;
+                let ws = web::cached_web_session(&sess).await?;
                 ws.report_read(&book_id, ch.uid, ch.idx, off, percent, rt_secs)
                     .await
             }
@@ -296,11 +296,20 @@ impl App {
                 key_zoom_out = true;
             }
         });
+        let mut prefs_dirty = false;
         if key_zoom_in {
-            self.font_size = (self.font_size + 1.0).min(30.0);
+            let nf = (self.font_size + 1.0).min(30.0);
+            if nf != self.font_size {
+                self.font_size = nf;
+                prefs_dirty = true;
+            }
         }
         if key_zoom_out {
-            self.font_size = (self.font_size - 1.0).max(14.0);
+            let nf = (self.font_size - 1.0).max(14.0);
+            if nf != self.font_size {
+                self.font_size = nf;
+                prefs_dirty = true;
+            }
         }
 
         let mut action = Action::None;
@@ -666,9 +675,16 @@ impl App {
             }
             Action::Goto(i, target) => self.load_chapter(ctx, i, target),
             Action::FontDelta(d) => {
-                self.font_size = (self.font_size + d).clamp(14.0, 30.0);
+                let nf = (self.font_size + d).clamp(14.0, 30.0);
+                if nf != self.font_size {
+                    self.font_size = nf;
+                    prefs_dirty = true;
+                }
             }
-            Action::ThemeNext => self.theme = self.theme.next(),
+            Action::ThemeNext => {
+                self.theme = self.theme.next();
+                prefs_dirty = true;
+            }
             Action::ToggleControls => {
                 if let Some(r) = &mut self.reader {
                     r.controls = !r.controls;
@@ -700,6 +716,9 @@ impl App {
                     None => {}
                 }
             }
+        }
+        if prefs_dirty {
+            self.persist_prefs();
         }
     }
 }
