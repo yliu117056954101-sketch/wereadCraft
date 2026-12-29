@@ -22,7 +22,8 @@
 
 | 模块 | 文件 | 说明 |
 |---|---|---|
-| 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页 |
+| 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页；窗口图标取 `assets/icon_64.rgba` |
+| 图标资源 | `assets/` + `scripts/gen_icon.py` | 应用图标：墨绿圆角方底 + 白色摊开书页 + 琥珀书签（呼应默认护眼绿主题）；纯 Python 矢量 SDF 渲染输出 `icon.ico`（16–256 多尺寸）、`icon_64.rgba`（eframe 窗口图标）、`icon_256.png`（预览）；`build.rs` 以 `1 ICON` 资源编进 exe，资源管理器/桌面快捷方式/任务栏/标题栏统一显示 |
 | 字体 | `src/fonts.rs` | 正文字体注册与切换：启动载入界面 CJK 兜底字体 + 本机可用候选正文字体（键 `rf_<id>`）；`reading` 族 = 所选字体 + `cjk` 兜底；运行时切换只重建字族再 `ctx.set_fonts`（FontData 共享 Arc，不重读盘）；`--font-probe` 离屏自检 |
 | 书架页 | `src/shelf_ui.rs` | **封面网格**（封面懒加载 + LRU 90 张缓存 + 书名首字色块占位）；「最近在读」卡片（封面+进度条+继续阅读）；搜索书名/作者；排序 tab（最近阅读/阅读进度/书名）；单行三行文字卡（书名/作者/进度条+百分比/读完角标）；点封面直接开书；主题配色跟随 `settings.json` |
 | 阅读排版/翻页 | `src/reader_ui.rs` | **真分页**：整章用 egui 真实字体度量排成一个 `Galley` → 按可用高度切页；翻页＝切换行区间并平移绘制（190ms 滑动动画）；左 30% 上一页 / 右 30% 下一页 / 中间 40% 呼出菜单；键盘 `← →` `PageUp/PageDown/空格` 翻页、`+/-` 字号；4 主题（纸张/米黄/护眼/夜间）；页眉章节名+进度%、页脚页码+进度细线；跨章自动衔接；**插图块**（占位行 + 纹理绘制 + 异步下载解码，长边限 900×1600）；**字号/主题/字体/行距/页边距持久化**到 `settings.json`；**底部阅读设置面板**（点页面中间呼出）：主题 4 选、字体（思源宋体/思源黑体/霞鹜文楷/华文中宋/华文宋体/楷体/仿宋/宋体，装了才列出，默认思源宋体）、字号/A- A+ 滑杆、行距滑杆（1.40–2.40，行高=字号×倍数，段距=0.30 行高）、边距滑杆（16–64px），任一参数变化进入分页缓存键并即时重排、按行比例保持当前位置；后台预取下一章；开发 env `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER` / `WEREAD_RS_AUTO_MENU` |
@@ -35,6 +36,7 @@
 **命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`（可加 `WEREAD_DUMP_TEXT/WEREAD_DUMP_HTML` 导出）、`--cache-probe <bookId> <chapterUid>`（同章取两次验证缓存）、`--font-probe`（离屏验证字体载入/切换/分页）、`--layout-probe`（离屏验证行距/边距对分页的影响）、`--settings-probe`（打印读到的偏好，验证缺省与钳制）、`--selftest-prefs`（偏好写入→回读一致性）。
 **数据目录（多级兜底）**：会话与偏好优先存 `%APPDATA%\wereadCraft\`；若被系统/安全策略拒绝写入，自动依次尝试 `%LOCALAPPDATA%\wereadCraft\`、exe 同目录 `wereadCraft-data\`（可用 `WEREAD_RS_DATA_DIR` 强制指定）；读取时取多个候选里最新的一份。
 **开发用环境变量**：保留 `WEREAD_RS_*` 前缀（`WEREAD_RS_DATA_DIR` / `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER` / `WEREAD_RS_AUTO_MENU`），为兼容既有专家脚本未随改名切换。
+**图标**：`python scripts\gen_icon.py` 重新生成 `assets/` 下三个产物（改设计改脚本里的配色/几何常量即可）；`build.rs` 把 `icon.ico` 经 `rc.exe` 编进 exe 的图标资源（资源 ID 1），`src/main.rs` 同时把 `icon_64.rgba` 设为窗口图标；桌面快捷方式 `wereadCraft.lnk` 的图标位置指向 exe 第 0 号图标，无需改快捷方式。
 **构建**：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release`（脚本内设 `RUSTC_STAGE=1`，原因见专家包 pitfalls 坑 3）。`build.rs` 在构建时生成 `version.rc` → 调 Windows SDK `rc.exe` 编译 → 以 `cargo:rustc-link-arg-bins` 把 `.res` 嵌入 exe（版本资源：公司 `LIUYANG`、产品 `weread-rs`、文件说明、文件/产品版本随 `Cargo.toml`）。
 
 **已实测（2026-12-28）**：书架页新 UI：476×719 窗 3 列封面网格（书名/作者/进度条齐显示，读完有角标）、「最近在读」卡片显示《最重要的事，只有一件》99%、搜索框输入 `a` 过滤出 4 本、菜单弹出正常、点封面直接进阅读页并从 `← 书架` 返回、菜单切主题到「米黄」整页换肤；`cargo build --release` 产物 9,801,216 B；`--cache-probe 833599 29` 第 1 次 898 ms / 第 2 次 0 ms（html 9327 字节，缓存命中）；预置 `settings.json {font_size:20,theme:2}` 启动后页面为护眼绿、20px、同章重排 11 页（1 / 11）；扫码登录成功（vid 23472518，令牌落盘）；书架 163 本；`833599` 目录 27 章；章节 29 正文 2692 字按 476×719 窗排版为 **9 页**，第 1→2 页翻页截图核对（页眉「1 只做一件事」/右上 99%、页脚「1 / 9」→「2 / 9」、首行缩进与段距正常、翻页前后文字连续无漏行）；30 号章节正文解码 1165 字；进度上报 `succ:1`，`getProgress` 回读 chapterUid=29 / chapterIdx=4 / progress=99。 插图：封面章（uid 1）显示封面图并排版为 1/1（图片按版面宽度等比居中）；只打开书不写云端进度（回读 chapterOffset 保持 923），仅翻页/换章才上报；
@@ -94,3 +96,4 @@
 - [x] M14 正文字体切换（2026-12-29）：新 `src/fonts.rs`（8 候选/本机 7 可用/默认思源宋体），顶栏字体下拉，`settings.json` 增 `font` 字段，版式缓存键含字体下标，切字体按行比例保留页位置重排；`--font-probe` 离屏自检（v0.7.0）
 - [x] M15 阅读设置面板 + 行距/边距可调（2026-12-29）：底部设置面板（主题/字体/字号/行距/边距，对标微信读书底部设置）；版式新增 `line_spacing`（行高=字号×倍数，段距=0.30 行高）与 `margin`（左右边距）并进入分页缓存键；`settings.json` 增 `line_spacing`/`margin`（老配置缺省兼容、越界钳制）；顶栏精简为「返回/目录/收起」；新增 `--layout-probe`、`--settings-probe`、`--selftest-prefs` 与开发开关 `WEREAD_RS_AUTO_MENU`（v0.8.0）
 - [x] 修复（2026-12-29，v0.8.1）：分页绘制按页行区间裁剪，消除页底下一行顶部露出的半行残字
+- [x] M16 应用图标（2026-12-29）：`scripts/gen_icon.py` 生成多尺寸 `assets/icon.ico` + `icon_64.rgba` + `icon_256.png`；`build.rs` 嵌入 PE 图标资源（`ExtractIconExW` 可数出 1 组），eframe 窗口/任务栏图标同源；桌面快捷方式沿用 exe 第 0 号图标并刷新图标缓存（v0.9.0）

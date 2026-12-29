@@ -271,11 +271,18 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
+    // 窗口/任务栏图标：与 exe 内嵌图标同源（assets/icon.ico 由 scripts/gen_icon.py 生成）
+    let window_icon = egui::IconData {
+        rgba: include_bytes!("../assets/icon_64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 680.0])
             .with_min_inner_size([380.0, 560.0])
-            .with_title("wereadCraft · 微信读书"),
+            .with_title("wereadCraft · 微信读书")
+            .with_icon(window_icon),
         ..Default::default()
     };
     eframe::run_native(

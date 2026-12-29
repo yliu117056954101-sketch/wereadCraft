@@ -142,3 +142,13 @@
 - **修复（`src/reader_ui.rs` draw_page）**：每页独立裁剪矩形 `content_rect.top → content_rect.top + (rows[e].pos.y - rows[s].pos.y)`（e 为下一页首行下标；末页用 content_rect.bottom()），文字与插图块都在该裁剪下绘制；翻页动画两页各自裁剪。
 - **验证**：debug 构建后离屏截图章节 29 第 1/9 页底部干净无残字；`--font-probe`/`--layout-probe` 输出不变；release 9,891,840 B sha256 a82341d5… FileVersion 0.8.1.0。
 - **发布注意**：老大 0.8.0 实例占用 `deliverables\wereadCraft.exe` → 先改名存 `backup/wereadCraft-v0.8.0.exe` 再复制新 exe（同 v0.7.0 处置），未杀用户进程。
+
+
+## 2026-12-29 M16 应用图标（v0.9.0）
+
+- **需求**：老大要「设计一个桌面快捷方式图标」。现状：exe 无图标资源（`ExtractIconExW` 返回 0），桌面快捷方式显示 Windows 通用程序图标。
+- **设计**：墨绿渐变圆角方底（#2F8F6B→#123F32，呼应默认护眼绿）+ 白色摊开双页书（内页带 3 行浅绿文字线、书脊留缝、下方软投影）+ 右页外侧琥珀书签飘带（#F2A541，V 形缺角）。一眼是阅读器，16/32 小尺寸仍可辨（32 预览清晰、16 可读）。
+- **实现**：`scripts/gen_icon.py` 纯 Python 矢量 SDF 渲染（每像素 2–4× 超采样，圆角矩形/凸多边形/线段/三角 SDF），输出 `assets/icon.ico`（16/24/32/48/64/128/256，32 位 BMP 条目 + AND 掩码）、`assets/icon_64.rgba`（窗口图标原始像素）、`assets/icon_256.png`；`build.rs` 复制 icon.ico 到 OUT_DIR、rc 文本最前加 `1 ICON "icon.ico"`、rc.exe 加 `.current_dir(OUT_DIR)`（rc 内相对路径）；旧版去掉 `setup_cjk_fonts` 后 main.rs 以 `include_bytes!("../assets/icon_64.rgba")` 构造 `egui::IconData` 给 `.with_icon()`；快捷方式已指向 exe,0，重建 lnk 并 `SHChangeNotify(SHCNE_ASSOCCHANGED)` 刷缓存。版本 0.8.1→0.9.0。
+- **验证**：`ExtractIconExW(target/release/wereadCraft.exe, -1)` = 1 组；`icon_256.png`/16/32 预览目检；deliverables exe 10,281,984 B sha256 be5b86b9… FileVersion 0.9.0.0；make_shortcut 回读 icon=exe idx0 verify OK。
+- **发布**：老大 0.8.1 实例占用 → 旧 exe 移 `backup\wereadCraft-v0.8.1.exe` 再放新版（连续第 3 次同法，未杀用户进程）。
+- **坑**：rc 用相对路径引用.icon 时要把 rc.exe 的 current_dir 设成 OUT_DIR；Rust `format!` 字符串里插值要单独占行（`\r\n\` 续行后 `{icon_rc}\` 再 `1 VERSIONINFO...`），不能写成 `\{icon_rc}`（会成非法转义）。

@@ -74,9 +74,28 @@ fn main() {
     let quad = format!("{},{},{},0", part(0), part(1), part(2));
     let dotted = format!("{}.{}.{}.0", part(0), part(1), part(2));
 
+    // 应用图标：把 assets/icon.ico 复制到 OUT_DIR，rc 里用相对文件名引用（1 ICON = 资源 ID 1，最小图标 ID）
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let icon_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join("icon.ico");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    let mut icon_rc = String::new();
+    if icon_src.is_file() {
+        let icon_dst = out_dir.join("icon.ico");
+        if let Err(e) = std::fs::copy(&icon_src, &icon_dst) {
+            println!("cargo:warning=复制 icon.ico 失败: {e}");
+        } else {
+            icon_rc = "1 ICON \"icon.ico\"\r\n".to_string();
+        }
+    } else {
+        println!("cargo:warning=缺少 assets/icon.ico，跳过图标资源嵌入");
+    }
+
     // 语言 0x0804（简体中文）+ 代码页 1200（Unicode），与 VarFileInfo.Translation 对应
     let rc_text = format!(
         "#pragma code_page(65001)\r\n\
+{icon_rc}\
 1 VERSIONINFO\r\n\
 FILEVERSION {quad}\r\n\
 PRODUCTVERSION {quad}\r\n\
@@ -107,7 +126,6 @@ BEGIN\r\n\
 END\r\n"
     );
 
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let rc_path = out_dir.join("version.rc");
     let res_path = out_dir.join("version.res");
     if let Err(e) = std::fs::write(&rc_path, rc_text.as_bytes()) {
@@ -125,6 +143,7 @@ END\r\n"
         .arg("/fo")
         .arg(&res_path)
         .arg(&rc_path)
+        .current_dir(&out_dir)
         .output()
     {
         Ok(o) if o.status.success() && res_path.is_file() => {
