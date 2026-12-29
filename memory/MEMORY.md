@@ -116,3 +116,11 @@
 - **做法**：`scripts/make_shortcut.py` 按 MS-SHLLINK 直写二进制 .lnk（工具的 COM 实例化被安全策略拦，改纯 Python 写文件），含 LinkTargetIDList（`SHParseDisplayName`+`ILGetSize`，`IDListSize` 实测**不含**自身 2 字节，对照系统 `Clash Verge.lnk` 0x169 验明）+ LinkInfo + StringData + 终止块；写完用 IShellLinkW/IPersistFile 回读，目标/工作目录/备注/图标四项一致。
 - **产物**：`C:\Users\yliu1\Desktop\wereadCraft.lnk`（976 B）→ `F:\_workspace\liuyang\weread-rs\deliverables\wereadCraft.exe`，工作目录 `deliverables`。脚本提交 `45a217b` 已推。
 - **不足**：exe 无内嵌图标资源（`ExtractIconEx` 返回 0），快捷方式显示 Windows 通用程序图标；要自定义图标需生成 `.ico` 并在 build.rs 资源里加 RT_ICON/RT_GROUP_ICON 重新构建。
+
+
+## 2026-12-29 M14 正文字体切换（v0.7.0）
+
+- **缘起**：老大问「字体目前只有一种吗」→「有没有更适合阅读的字体」→「加入」。原状：`reading` 族固定取 simsun.ttc 为首（后续 simfang/simkai 因 `break` 永不生效），无字体设置。
+- **实现**：新 `src/fonts.rs`（原 main.rs `setup_cjk_fonts` 迁入并扩展）：8 候选（思源宋体/思源黑体/霞鹜文楷/华文中宋/华文宋体/楷体/仿宋/宋体，路径 `C://Windows//Fonts` + 用户字体目录同名探测）；可用者全载入为 `rf_<id>`，`reading` 族 = 所选 + `cjk` 兜底；`apply(ctx, idx)` 只克隆 base FontDefinitions 重挂族再 `ctx.set_fonts`（FontData Arc 共享，不重读盘）。默认 `noto_serif` 思源宋体（缺失回退第一个可用）。`Prefs` 加 `font: String`（去 Copy）。`PageLayout.key` 变 5 元组含字体下标。`reader_ui` 顶栏加字体下拉（`Action::SetFont`）；460 宽顶栏压缩：窄窗（<470）目录下拉去掉「目录：」前缀、标题截 6 字，字体名补全角空格到 4 字宽定宽；否则「收起」被挤掉。新 CLI `--font-probe`（离屏 egui Context 逐字体排版）。版本 0.6.2 → 0.7.0。
+- **验证**：`--font-probe` 7 可用字体各 2 页/28 行/606 字形（等宽 CJK 行数一致合理）；debug 实例截图：默认思源宋体渲染清晰无方框、下拉 7 项、切换楷体渲染变楷体、`settings.json` 落盘 `"font":"noto_serif"`；release 9,818,112 B sha256 403e96f6…，FileVersion 0.7.0.0，`--font-probe` 通过。
+- **教训（测试纪律）**：老大明确不高兴测试占用他的鼠标——验证 GUI 不许再用 SetCursorPos/mouse_event 真实点击与强置前抢焦点；改用离屏探针、改配置重启 + PrintWindow 后台截图，或请老大自己点。另：功能做完必须 `build.ps1 -Release` 并替换 `deliverables/wereadCraft.exe`，否则老大双击快捷方式看到的还是旧版（本次「字体选择没有了」即此因）。

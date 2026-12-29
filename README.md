@@ -1,6 +1,6 @@
 # wereadCraft · 微信读书桌面客户端（原生 Rust）
 
-纯原生 Rust 写的 Windows 桌面微信读书客户端：egui/eframe 自绘界面，**不依赖 WebView / WebView2**；微信扫码登录，之后可浏览书架（封面网格 / 搜索 / 排序 / 最近在读）、真分页阅读（翻页动画、插图、主题、字号）、阅读进度同步。
+纯原生 Rust 写的 Windows 桌面微信读书客户端：egui/eframe 自绘界面，**不依赖 WebView / WebView2**；微信扫码登录，之后可浏览书架（封面网格 / 搜索 / 排序 / 最近在读）、真分页阅读（翻页动画、插图、4 主题、字号、8 款正文字体切换）、阅读进度同步。
 
 > 非官方项目：接口来自对微信读书客户端的公开逆向资料，随时可能变更或失效；仅供个人学习自用，请勿用于批量抓取或传播。exe 未做代码签名，Windows 会提示未知发布者。
 
@@ -22,23 +22,26 @@
 
 | 模块 | 文件 | 说明 |
 |---|---|---|
-| 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页；中文字体/宋体正文族 `reading` |
+| 界面 | `src/main.rs` | egui/eframe：登录页（二维码）→ 书架页 → 阅读页 |
+| 字体 | `src/fonts.rs` | 正文字体注册与切换：启动载入界面 CJK 兜底字体 + 本机可用候选正文字体（键 `rf_<id>`）；`reading` 族 = 所选字体 + `cjk` 兜底；运行时切换只重建字族再 `ctx.set_fonts`（FontData 共享 Arc，不重读盘）；`--font-probe` 离屏自检 |
 | 书架页 | `src/shelf_ui.rs` | **封面网格**（封面懒加载 + LRU 90 张缓存 + 书名首字色块占位）；「最近在读」卡片（封面+进度条+继续阅读）；搜索书名/作者；排序 tab（最近阅读/阅读进度/书名）；单行三行文字卡（书名/作者/进度条+百分比/读完角标）；点封面直接开书；主题配色跟随 `settings.json` |
-| 阅读排版/翻页 | `src/reader_ui.rs` | **真分页**：整章用 egui 真实字体度量排成一个 `Galley` → 按可用高度切页；翻页＝切换行区间并平移绘制（190ms 滑动动画）；左 30% 上一页 / 右 30% 下一页 / 中间 40% 呼出菜单；键盘 `← →` `PageUp/PageDown/空格` 翻页、`+/-` 字号；4 主题（纸张/米黄/护眼/夜间）；页眉章节名+进度%、页脚页码+进度细线；跨章自动衔接；**插图块**（占位行 + 纹理绘制 + 异步下载解码，长边限 900×1600）；**字号/主题持久化**到 `settings.json`；后台预取下一章；开发 env `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER` |
+| 阅读排版/翻页 | `src/reader_ui.rs` | **真分页**：整章用 egui 真实字体度量排成一个 `Galley` → 按可用高度切页；翻页＝切换行区间并平移绘制（190ms 滑动动画）；左 30% 上一页 / 右 30% 下一页 / 中间 40% 呼出菜单；键盘 `← →` `PageUp/PageDown/空格` 翻页、`+/-` 字号；4 主题（纸张/米黄/护眼/夜间）；页眉章节名+进度%、页脚页码+进度细线；跨章自动衔接；**插图块**（占位行 + 纹理绘制 + 异步下载解码，长边限 900×1600）；**字号/主题/字体持久化**到 `settings.json`；顶栏字体下拉（思源宋体/思源黑体/霞鹜文楷/华文中宋/华文宋体/楷体/仿宋/宋体，装了才列出，默认思源宋体），切换后按比例保持页位置重排；后台预取下一章；开发 env `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER` |
 | 扫码登录 | `src/login.rs` | `/wxticket` → `qrconnect` → 本地二维码 → 长轮询 → `/login` 换令牌；`--probe` 只读探针 |
 | 会话 | `src/session.rs` | `%APPDATA%\wereadCraft\session.json`（可用 `WEREAD_RS_DATA_DIR` 覆盖）；`--selftest-session` |
 | 移动端接口 | `src/api.rs` | `/shelf/sync` 书架、`/book/chapterInfos` 目录；`--shelf-probe` |
 | 网页正文/进度 | `src/web.rs` | `/web/login/session/init` 换 Cookie；`/web/reader/{b}k{c}` 取 `psvts`；`/web/book/chapter/e_0,1,3` 取正文分片并解码；`/web/getConfig` 取 readerToken；`/web/book/read` 上报进度；`html_to_content` 保留 `<img>` 占位（￼<url>）+ `download_image` 解码（png/jpeg/webp/gif）；**三级缓存**（会话 30min / psvts / 章节 LRU 12 章）+ 失效重试 |
 
-**运行**：直接双击 `deliverables\wereadCraft.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录。登录过期（HTTP 401 / -2012 登录超时）时自动清会话并回到扫码登录页，并提示「登录已过期，请重新扫码登录」）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
-**命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`（可加 `WEREAD_DUMP_TEXT/WEREAD_DUMP_HTML` 导出）、`--cache-probe <bookId> <chapterUid>`（同章取两次验证缓存）。
+**运行**：直接双击 `deliverables\wereadCraft.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录。登录过期（HTTP 401 / -2012 登录超时）时自动清会话并回到扫码登录页，并提示「登录已过期，请重新扫码登录」）。阅读页里点击页面左/右翻页、点中间呼出菜单（目录/字体/字号/主题/返回），或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
+**命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`（可加 `WEREAD_DUMP_TEXT/WEREAD_DUMP_HTML` 导出）、`--cache-probe <bookId> <chapterUid>`（同章取两次验证缓存）、`--font-probe`（离屏验证字体载入/切换/分页）。
 **数据目录（多级兜底）**：会话与偏好优先存 `%APPDATA%\wereadCraft\`；若被系统/安全策略拒绝写入，自动依次尝试 `%LOCALAPPDATA%\wereadCraft\`、exe 同目录 `wereadCraft-data\`（可用 `WEREAD_RS_DATA_DIR` 强制指定）；读取时取多个候选里最新的一份。
 **开发用环境变量**：保留 `WEREAD_RS_*` 前缀（`WEREAD_RS_DATA_DIR` / `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER`），为兼容既有专家脚本未随改名切换。
 **构建**：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Release`（脚本内设 `RUSTC_STAGE=1`，原因见专家包 pitfalls 坑 3）。`build.rs` 在构建时生成 `version.rc` → 调 Windows SDK `rc.exe` 编译 → 以 `cargo:rustc-link-arg-bins` 把 `.res` 嵌入 exe（版本资源：公司 `LIUYANG`、产品 `weread-rs`、文件说明、文件/产品版本随 `Cargo.toml`）。
 
 **已实测（2026-12-28）**：书架页新 UI：476×719 窗 3 列封面网格（书名/作者/进度条齐显示，读完有角标）、「最近在读」卡片显示《最重要的事，只有一件》99%、搜索框输入 `a` 过滤出 4 本、菜单弹出正常、点封面直接进阅读页并从 `← 书架` 返回、菜单切主题到「米黄」整页换肤；`cargo build --release` 产物 9,801,216 B；`--cache-probe 833599 29` 第 1 次 898 ms / 第 2 次 0 ms（html 9327 字节，缓存命中）；预置 `settings.json {font_size:20,theme:2}` 启动后页面为护眼绿、20px、同章重排 11 页（1 / 11）；扫码登录成功（vid 23472518，令牌落盘）；书架 163 本；`833599` 目录 27 章；章节 29 正文 2692 字按 476×719 窗排版为 **9 页**，第 1→2 页翻页截图核对（页眉「1 只做一件事」/右上 99%、页脚「1 / 9」→「2 / 9」、首行缩进与段距正常、翻页前后文字连续无漏行）；30 号章节正文解码 1165 字；进度上报 `succ:1`，`getProgress` 回读 chapterUid=29 / chapterIdx=4 / progress=99。 插图：封面章（uid 1）显示封面图并排版为 1/1（图片按版面宽度等比居中）；只打开书不写云端进度（回读 chapterOffset 保持 923），仅翻页/换章才上报；
 
-**已知限制**：⓪ exe 未做 Authenticode 代码签名（当前未签名，老大选择暂不做）→ Windows 的「发布者」字段仍为空或未知发布者；文件属性 → 详细信息里的公司、产品、说明、版本、版权已由 `build.rs` 嵌入。① 只支持 EPUB 格式书籍正文（TXT 书走 `t_0/t_1`、PDF 未支持）；② 插图仅支持 `<img src="https://res.weread.qq.com/...">` 直链（样书封面实测可用；若插图走加密 tar 资源包则显示占位/失败），图片整块不跨页、不内嵌环绕；③ 进度上报的 `pr` 沿用书架进度百分比（`co` 按页起始字符偏移估算；打开书本身不写进度）；④ 无划线圈注/笔记；书架无封面大图预览/无自定义分类；⑤ 缓存仅在进程内，重启后首次打开仍需约 0.9 秒。
+**已实测（2026-12-29）**：字体切换（M14，v0.7.0）：`--font-probe` 可用正文字体 7 个（霞鹜文楷未装不列出），默认 `[noto_serif]` 思源宋体，7 款各自排版 606 字样本均为 2 页 / 28 行 / 606 字形；截图核对默认思源宋体与切成楷体后的正文渲染（无方框、字形清晰）、下拉菜单 7 项、`settings.json` 落盘 `"font": "noto_serif"`；顶栏在 460 宽默认窗口下「← 书架 / 目录 / 字体 / A- / A+ / 主题 / 收起」全部可见（窄窗走紧凑标签）。
+
+**已知限制**：⓪ exe 未做 Authenticode 代码签名（当前未签名，老大选择暂不做）→ Windows 的「发布者」字段仍为空或未知发布者；文件属性 → 详细信息里的公司、产品、说明、版本、版权已由 `build.rs` 嵌入。① 只支持 EPUB 格式书籍正文（TXT 书走 `t_0/t_1`、PDF 未支持）；② 插图仅支持 `<img src="https://res.weread.qq.com/...">` 直链（样书封面实测可用；若插图走加密 tar 资源包则显示占位/失败），图片整块不跨页、不内嵌环绕；③ 进度上报的 `pr` 沿用书架进度百分比（`co` 按页起始字符偏移估算；打开书本身不写进度）；④ 无划线圈注/笔记；书架无封面大图预览/无自定义分类；⑤ 缓存仅在进程内，重启后首次打开仍需约 0.9 秒；⑥ 正文字体依赖系统已装字体（缺霞鹜文楷等则不列出）；egui 对可变字体只取默认实例，不产生粗体、也不读取字重轴。
 
 ## 三、参考项目（只读借鉴协议与思路，不复制其源码）
 
@@ -84,3 +87,4 @@
 - [x] M11 改名 wereadCraft + 开源发布（2026-12-28）：包名 `wereadcraft` / 二进制 `wereadCraft.exe` / 窗口标题 / `%APPDATA%\wereadCraft` 数据目录 / 版本资源统一为 wereadCraft（v0.6.0）；旧会话已迁移
 - [x] M12 登录态失效自动回登录页（2026-12-28）：书架/正文请求返回 HTTP 401 / -2012 时自动清会话并切到扫码登录页带提示（v0.6.1）
 - [x] M13 会话写入兜底（2026-12-28）：AppData 不可写时依次退到 `%LOCALAPPDATA%\wereadCraft`、exe 旁 `wereadCraft-data`；读取取最新会话；错误信息带出错路径（v0.6.2）
+- [x] M14 正文字体切换（2026-12-29）：新 `src/fonts.rs`（8 候选/本机 7 可用/默认思源宋体），顶栏字体下拉，`settings.json` 增 `font` 字段，版式缓存键含字体下标，切字体按行比例保留页位置重排；`--font-probe` 离屏自检（v0.7.0）

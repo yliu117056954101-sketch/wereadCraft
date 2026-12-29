@@ -149,13 +149,15 @@ pub fn mask_token(token: &str) -> String {
     format!("{}…（{} 字符）", prefix, token.chars().count())
 }
 
-/// 阅读偏好（字号 / 主题），落 `settings.json`（与 session.json 同目录）。
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+/// 阅读偏好（字号 / 主题 / 字体），落 `settings.json`（与 session.json 同目录）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub font_size: f32,
     /// 0 纸张 1 米黄 2 护眼 3 夜间
     pub theme: u8,
+    /// 正文字体 id（见 `fonts::READING_FONTS`）；空 = 默认（思源宋体，缺失回退）
+    pub font: String,
 }
 
 impl Default for Prefs {
@@ -163,6 +165,7 @@ impl Default for Prefs {
         Prefs {
             font_size: 18.0,
             theme: 0,
+            font: String::new(),
         }
     }
 }
@@ -178,6 +181,7 @@ pub fn load_prefs() -> Prefs {
                 return Prefs {
                     font_size: p.font_size.clamp(14.0, 30.0),
                     theme: p.theme.min(3),
+                    font: p.font,
                 };
             }
         }

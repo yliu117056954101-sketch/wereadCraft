@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod fonts;
 mod login;
 mod reader_ui;
 mod session;
@@ -164,6 +165,40 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    // 字体探针：`wereadCraft.exe --font-probe`（离屏建 egui 上下文，逐个字体验证载入与分页）
+    if std::env::args().any(|a| a == "--font-probe") {
+        let ctx = egui::Context::default();
+        let sel = fonts::init(&ctx, "");
+        println!(
+            "[font-probe] 可用正文字体 {} 个，默认 [{}] {}",
+            fonts::available().len(),
+            fonts::id(sel),
+            fonts::name(sel)
+        );
+        let sample = "　　暮春者，春服既成，冠者五六人，童子六七人，浴乎沂，风乎舞雩，咏而归。\
+夫天地者，万物之逆旅也；光阴者，百代之过客也。而浮生若梦，为欢几何？\
+　　古人秉烛夜游，良有以也。况阳春召我以烟景，大块假我以文章。".repeat(6);
+        let dims = std::collections::HashMap::new();
+        for &i in fonts::available() {
+            fonts::apply(&ctx, i);
+            let lay = reader_ui::build_page_layout(&ctx, "", &sample, 400.0, 600.0, 18.0, 1, &dims, i as i32);
+            let rows = lay.galley.rows.len();
+            let chars: usize = lay.galley.job.text.chars().count();
+            let glyphs: usize = lay.galley.rows.iter().map(|r| r.row.glyphs.len()).sum();
+            println!(
+                "  [{}] {} -> {} 页 / {} 行 / {} 字 / {} 字形（实测字形数 {}）",
+                i,
+                fonts::name(i),
+                lay.pages.len(),
+                rows,
+                chars,
+                glyphs,
+                glyphs
+            );
+        }
+        std::process::exit(0);
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 680.0])
@@ -293,13 +328,14 @@ struct App {
     reader: Option<ReaderState>,
     font_size: f32,
     theme: ReaderTheme,
+    /// 当前正文字体（`fonts::READING_FONTS` 下标）
+    font: usize,
     // 会话
     session: Option<Session>,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        setup_cjk_fonts(&cc.egui_ctx);
         let (login_tx, login_rx) = channel();
         let (shelf_tx, shelf_rx) = channel();
         let (reader_tx, reader_rx) = channel();
@@ -307,6 +343,7 @@ impl App {
         let rt = tokio::runtime::Runtime::new().expect("创建 tokio 运行时失败");
         let session = session::load();
         let prefs = session::load_prefs();
+        let font = fonts::init(&cc.egui_ctx, &prefs.font);
         let mut app = App {
             rt,
             login_tx,
@@ -337,6 +374,7 @@ impl App {
             reader_gen: 0,
             reader: None,
             font_size: prefs.font_size,
+            font,
             theme: match prefs.theme {
                 1 => ReaderTheme::Warm,
                 2 => ReaderTheme::Green,
@@ -424,6 +462,7 @@ impl App {
         let prefs = session::Prefs {
             font_size: self.font_size,
             theme: self.theme as u8,
+            font: fonts::id(self.font).to_string(),
         };
         if let Err(e) = session::save_prefs(&prefs) {
             eprintln!("[prefs] 保存失败: {}", e);
@@ -1005,60 +1044,6 @@ impl eframe::App for App {
                 });
         }
     }
-}
-
-/// 加载 Windows 自带中文字体（egui 默认字体不含 CJK），并建「宋体」正文字族 `reading`。
-fn setup_cjk_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let mut loaded_cjk = false;
-    for path in [
-        r"C://Windows//Fonts//msyh.ttc",
-        r"C://Windows//Fonts//simhei.ttf",
-        r"C://Windows//Fonts//Deng.ttf",
-        r"C://Windows//Fonts//simsun.ttc",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("cjk".to_owned(), egui::FontData::from_owned(bytes).into());
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "cjk".to_owned());
-            fonts
-                .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .push("cjk".to_owned());
-            loaded_cjk = true;
-            break;
-        }
-    }
-    if !loaded_cjk {
-        eprintln!("[font] 未找到 Windows 中文字体，界面中文可能显示为方块");
-        return;
-    }
-    let mut reading_family: Vec<String> = Vec::new();
-    for path in [
-        r"C://Windows//Fonts//simsun.ttc",
-        r"C://Windows//Fonts//simfang.ttf",
-        r"C://Windows//Fonts//simkai.ttf",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "reading_serif".to_owned(),
-                egui::FontData::from_owned(bytes).into(),
-            );
-            reading_family.push("reading_serif".to_owned());
-            break;
-        }
-    }
-    reading_family.push("cjk".to_owned());
-    fonts
-        .families
-        .insert(egui::FontFamily::Name(Arc::from("reading")), reading_family);
-    ctx.set_fonts(fonts);
 }
 
 fn i_toc_uid(toc: &[Chapter], i: usize) -> Option<i64> {

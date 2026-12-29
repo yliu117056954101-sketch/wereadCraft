@@ -154,8 +154,8 @@ pub struct PageLayout {
     pub page_offsets: Vec<usize>,
     /// 插图块：落在哪一行（占位行）、显示尺寸、url
     pub image_blocks: Vec<ImageBlock>,
-    /// (chapter_uid, 宽, 高, 字号*10)
-    pub key: (i64, i32, i32, i32),
+    /// (chapter_uid, 宽, 高, 字号*10, 字体下标)
+    pub key: (i64, i32, i32, i32, i32),
 }
 
 #[derive(Clone)]
@@ -183,6 +183,7 @@ pub fn build_page_layout(
     font_size: f32,
     chapter_uid: i64,
     image_dims: &std::collections::HashMap<String, (u32, u32)>,
+    font_key: i32,
 ) -> PageLayout {
     use egui::text::{LayoutJob, TextFormat};
     use egui::{FontFamily, FontId};
@@ -309,8 +310,19 @@ pub fn build_page_layout(
             width.round() as i32,
             height.round() as i32,
             (font_size * 10.0).round() as i32,
+            font_key,
         ),
     }
+}
+
+/// 把中文标签补全角空格到 `width` 个字宽（egui 按钮宽度由文字决定，用来定宽）。
+fn pad_cjk(s: &str, width: usize) -> String {
+    let n = s.chars().count();
+    let mut out = String::from(s);
+    for _ in n..width {
+        out.push('　');
+    }
+    out
 }
 
 impl App {
@@ -370,12 +382,14 @@ impl App {
             Back,
             Goto(usize, PendingPage),
             FontDelta(f32),
+            SetFont(usize),
             ThemeNext,
             ToggleControls,
             Retry,
         }
         let theme = self.theme;
         let font_size = self.font_size;
+        let font_idx = self.font;
 
         let avail = ui.available_rect_before_wrap();
         let (full_rect, page_resp) = ui.allocate_exact_size(avail.size(), egui::Sense::click());
@@ -476,6 +490,7 @@ impl App {
                     w.round() as i32,
                     h.round() as i32,
                     (font_size * 10.0).round() as i32,
+                    font_idx as i32,
                 );
                 let need_build = r.layout.as_ref().map(|l| l.key != key).unwrap_or(true);
                 if need_build {
@@ -487,7 +502,7 @@ impl App {
                             Some(s as f32 / l.galley.rows.len() as f32)
                         }
                     });
-                    let new_layout = build_page_layout(ctx, &title, &r.content, w, h, font_size, uid, &r.image_dims);
+                    let new_layout = build_page_layout(ctx, &title, &r.content, w, h, font_size, uid, &r.image_dims, font_idx as i32);
                     let n = new_layout.pages.len().max(1);
                     let ratio = match r.pending_page {
                         PendingPage::KeepRatio(x) => x,
@@ -768,11 +783,16 @@ impl App {
                     }
                     let cur_title = cur_idx
                         .and_then(|i| toc_snap.get(i))
-                        .map(|(t, _)| truncate_title(t, 8))
+                        .map(|(t, _)| truncate_title(t, if full_rect.width() < 470.0 { 6 } else { 8 }))
                         .unwrap_or_else(|| "目录".to_string());
+                    let compact = full_rect.width() < 470.0;
                     egui::ComboBox::from_id_salt("toc_combo")
-                        .width(118.0)
-                        .selected_text(format!("目录：{}", cur_title))
+                        .width(if compact { 96.0 } else { 118.0 })
+                        .selected_text(if compact {
+                            cur_title.clone()
+                        } else {
+                            format!("目录：{}", cur_title)
+                        })
                         .show_ui(ui, |ui| {
                             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                                 if toc_snap.is_empty() {
@@ -791,6 +811,21 @@ impl App {
                                     }
                                 }
                             });
+                        });
+                    // 字体名补全角空格到 4 字宽，切换不同长度字体名时按钮宽度不跳、不挤后面的按钮
+                    let font_label = pad_cjk(crate::fonts::name(font_idx), 4);
+                    egui::ComboBox::from_id_salt("font_combo")
+                        .width(if compact { 76.0 } else { 84.0 })
+                        .selected_text(font_label)
+                        .show_ui(ui, |ui| {
+                            for &fi in crate::fonts::available() {
+                                if ui
+                                    .selectable_label(fi == font_idx, crate::fonts::name(fi))
+                                    .clicked()
+                                {
+                                    action = Action::SetFont(fi);
+                                }
+                            }
                         });
                     if ui.button("A-").clicked() {
                         action = Action::FontDelta(-1.0);
@@ -843,6 +878,13 @@ impl App {
                 let nf = (self.font_size + d).clamp(14.0, 30.0);
                 if nf != self.font_size {
                     self.font_size = nf;
+                    prefs_dirty = true;
+                }
+            }
+            Action::SetFont(idx) => {
+                if idx != self.font && crate::fonts::available().contains(&idx) {
+                    self.font = idx;
+                    crate::fonts::apply(ctx, idx);
                     prefs_dirty = true;
                 }
             }
