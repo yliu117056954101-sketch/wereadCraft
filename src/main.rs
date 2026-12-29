@@ -417,6 +417,10 @@ struct App {
     shelf: ShelfState,
     shelf_query: String,
     shelf_sort: ShelfSort,
+    /// 本次书架请求是否为静默刷新（窗口重新聚焦时触发：不闪 Loading、失败保留旧列表）
+    shelf_silent: bool,
+    /// 上一帧窗口焦点状态（None=尚未采样，用于识别「失去焦点 → 重新聚焦」）
+    last_focused: Option<bool>,
     // 书架封面（懒加载 + LRU 缓存）
     cover_tx: Sender<(String, Result<web::ImageData, String>)>,
     cover_rx: Receiver<(String, Result<web::ImageData, String>)>,
@@ -472,6 +476,8 @@ impl App {
             shelf: ShelfState::None,
             shelf_query: String::new(),
             shelf_sort: ShelfSort::Recent,
+            shelf_silent: false,
+            last_focused: None,
             cover_tx,
             cover_rx,
             covers: HashMap::new(),
@@ -699,6 +705,11 @@ impl App {
     }
 
     fn reload_shelf(&mut self, ctx: &egui::Context) {
+        self.reload_shelf_ex(ctx, false);
+    }
+
+    /// silent=true：保留当前书架画面（不切 Loading），失败不覆盖已有列表。
+    fn reload_shelf_ex(&mut self, ctx: &egui::Context, silent: bool) {
         let Some(sess) = self.session.clone() else {
             return;
         };
@@ -706,7 +717,10 @@ impl App {
         let gen = self.shelf_gen;
         let tx = self.shelf_tx.clone();
         let ctx2 = ctx.clone();
-        self.shelf = ShelfState::Loading;
+        self.shelf_silent = silent;
+        if !silent {
+            self.shelf = ShelfState::Loading;
+        }
         ctx.request_repaint();
         self.rt.spawn(async move {
             let result = api::fetch_shelf(&sess).await;
@@ -823,7 +837,7 @@ impl App {
                     eprintln!("[shelf] 失败: {}", e);
                     if is_auth_error(&e) {
                         self.expire_session("登录已过期，请重新扫码登录");
-                    } else {
+                    } else if !(self.shelf_silent && matches!(self.shelf, ShelfState::Ready(_))) {
                         self.shelf = ShelfState::Error(e);
                     }
                 }
@@ -1134,6 +1148,14 @@ impl eframe::App for App {
         }
         self.poll_events(&ctx);
         self.maybe_report_progress(&ctx);
+        // 窗口重新获得焦点（从其它应用切回来）→ 静默刷新书架，同步手机/网页端新加的书
+        let focused = ctx.input(|i| i.focused);
+        if let Some(prev) = self.last_focused {
+            if focused && !prev && self.reader.is_none() && self.session.is_some() {
+                self.reload_shelf_ex(&ctx, true);
+            }
+        }
+        self.last_focused = Some(focused);
 
         if self.reader.is_some() {
             // 阅读页：无内边距，整窗自绘（页边距由阅读器自己控制）

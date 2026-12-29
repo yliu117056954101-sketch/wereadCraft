@@ -168,3 +168,10 @@
 - 本地 main 已与 origin/main 同步（dd46b8d）。远端原无 tag/Release → 打附注标签 `v0.10.0` 推送（tag 对象 46bbe96 → 提交 dd46b8d），用 GitHub REST API（GCM 的 gho_ token，已凭据）创建 Release `wereadCraft v0.10.0`（id 501804743，非 draft），上传附件 `wereadCraft.exe` 10,306,560 B（sha256 7b2df74e…）；下载地址 https://github.com/yliu117056954101-sketch/wereadCraft/releases/download/v0.10.0/wereadCraft.exe 实测 200 / Content-Length 10,306,560。
 - 踩坑：创建 Release 时带 `target_commitish: dd46b8d` 返回 422（tag 已存在的短 SHA 不被接受）；去掉该字段即可（自动指向已推送 tag）。
 - README 顶部加「下载（最新版 v0.10.0）」Releases 链接。
+
+
+## 2026-12-29 M17.1 书架聚焦自动刷新（v0.10.1）
+
+- **现场**：老大在手机端书架新加了一本《科学管理原理》（bookId 336760，弗雷德里克·泰勒，0%），`--shelf-probe` 实测云端 `/shelf/sync` 已是 164 本（原 163）。桌面端只有右上 `···`→刷新书架 才会更新、且刷新时整页切 Loading。
+- **改动（main.rs）**：App 增 `last_focused: Option<bool>` 与 `shelf_silent`；每帧 `ctx.input(|i| i.focused)`，检测到 `false→true` 且 `reader.is_none() && session.is_some()` 时 `reload_shelf_ex(ctx, true)`；`reload_shelf_ex(silent)`：silent 时不把 shelf 置 Loading；书架事件处理里 silent 且当前 Ready 时非鉴权错误只打日志不覆盖旧列表（401 类仍走 expire_session 回登录页）；首次采样（None）不触发，避免启动重复请求。
+- **结果**：release 10,306,560 B sha256 ed5e3a33… 0.10.1.0；旧 0.10.0 被占用 → 移 `backup/wereadCraft-v0.10.0.exe`；老大重启即可看到第 164 本。

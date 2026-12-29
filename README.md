@@ -2,7 +2,7 @@
 
 纯原生 Rust 写的 Windows 桌面微信读书客户端：egui/eframe 自绘界面，**不依赖 WebView / WebView2**；微信扫码登录，之后可浏览书架（封面网格 / 搜索 / 排序 / 最近在读）、真分页阅读（翻页动画、插图、4 主题、字号、8 款正文字体切换）、阅读进度同步。
 
-**下载（最新版 v0.10.0）**：[Releases · wereadCraft.exe](https://github.com/yliu117056954101-sketch/wereadCraft/releases/latest)（x64 单文件免安装，双击即用；也可从源码用 `cargo build --release` 自建）。
+**下载（最新版 v0.10.1）**：[Releases · wereadCraft.exe](https://github.com/yliu117056954101-sketch/wereadCraft/releases/latest)（x64 单文件免安装，双击即用；也可从源码用 `cargo build --release` 自建）。
 
 > 非官方项目：接口来自对微信读书客户端的公开逆向资料，随时可能变更或失效；仅供个人学习自用，请勿用于批量抓取或传播。exe 未做代码签名，Windows 会提示未知发布者。
 
@@ -34,7 +34,7 @@
 | 移动端接口 | `src/api.rs` | `/shelf/sync` 书架、`/book/chapterInfos` 目录；`--shelf-probe` |
 | 网页正文/进度 | `src/web.rs` | `/web/login/session/init` 换 Cookie；`/web/reader/{b}k{c}` 取 `psvts`；`/web/book/chapter/e_0,1,3` 取正文分片并解码；`/web/getConfig` 取 readerToken；`/web/book/read` 上报进度；`html_to_content` 保留 `<img>` 占位（￼<url>）+ 块/行内排版标记（`BLK_TITLE/TITLE_NO/SECTION/SUBSECTION/QUOTE/QUOTE_RIGHT`、`INL_UNDERLINE/ITALIC`，私用区 U+E001–E013；`html_to_text` 出口剥标记）；`download_image` 解码（png/jpeg/webp/gif）；**三级缓存**（会话 30min / psvts / 章节 LRU 12 章）+ 失效重试 |
 
-**运行**：直接双击 `deliverables\wereadCraft.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录。登录过期（HTTP 401 / -2012 登录超时）时自动清会话并回到扫码登录页，并提示「登录已过期，请重新扫码登录」）。阅读页里点击页面左/右翻页、点中间呼出菜单：顶栏「← 书架 / 目录下拉 / 收起」，底部为阅读设置面板（主题 / 字体 / 字号 / 行距 / 边距，拖动或点选即时生效并落盘）；或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
+**运行**：直接双击 `deliverables\wereadCraft.exe`（首次显示「微信扫码登录」，微信扫码确认后进入书架：顶部搜索书名/作者，tab 切排序，点「最近在读」卡片或任一封面直接开书；右上 `···` 菜单可刷新/切主题/退出登录；**窗口从其它应用切回时自动静默刷新书架**（同步手机/网页端新加的书，不闪 Loading、失败保留原列表）。登录过期（HTTP 401 / -2012 登录超时）时自动清会话并回到扫码登录页，并提示「登录已过期，请重新扫码登录」）。阅读页里点击页面左/右翻页、点中间呼出菜单：顶栏「← 书架 / 目录下拉 / 收起」，底部为阅读设置面板（主题 / 字体 / 字号 / 行距 / 边距，拖动或点选即时生效并落盘）；或键盘 `← → PageUp PageDown 空格`、`+ -` 调字号。
 **命令行探针**（开发用）：`--probe`、`--selftest-session`、`--shelf-probe`、`--chapter-probe <bookId> <chapterUid>`（可加 `WEREAD_DUMP_TEXT/WEREAD_DUMP_HTML` 导出）、`--cache-probe <bookId> <chapterUid>`（同章取两次验证缓存）、`--font-probe`（离屏验证字体载入/切换/分页）、`--toc-probe <bookId>`（打印目录 uid/idx/level/字数/标题）、`--layout-probe`（离屏验证行距/边距对分页的影响）、`--settings-probe`（打印读到的偏好，验证缺省与钳制）、`--selftest-prefs`（偏好写入→回读一致性）。
 **数据目录（多级兜底）**：会话与偏好优先存 `%APPDATA%\wereadCraft\`；若被系统/安全策略拒绝写入，自动依次尝试 `%LOCALAPPDATA%\wereadCraft\`、exe 同目录 `wereadCraft-data\`（可用 `WEREAD_RS_DATA_DIR` 强制指定）；读取时取多个候选里最新的一份。
 **开发用环境变量**：保留 `WEREAD_RS_*` 前缀（`WEREAD_RS_DATA_DIR` / `WEREAD_RS_AUTO_OPEN` / `WEREAD_RS_AUTO_CHAPTER` / `WEREAD_RS_AUTO_MENU`），为兼容既有专家脚本未随改名切换。
@@ -100,5 +100,6 @@
 - [x] M14 正文字体切换（2026-12-29）：新 `src/fonts.rs`（8 候选/本机 7 可用/默认思源宋体），顶栏字体下拉，`settings.json` 增 `font` 字段，版式缓存键含字体下标，切字体按行比例保留页位置重排；`--font-probe` 离屏自检（v0.7.0）
 - [x] M15 阅读设置面板 + 行距/边距可调（2026-12-29）：底部设置面板（主题/字体/字号/行距/边距，对标微信读书底部设置）；版式新增 `line_spacing`（行高=字号×倍数，段距=0.30 行高）与 `margin`（左右边距）并进入分页缓存键；`settings.json` 增 `line_spacing`/`margin`（老配置缺省兼容、越界钳制）；顶栏精简为「返回/目录/收起」；新增 `--layout-probe`、`--settings-probe`、`--selftest-prefs` 与开发开关 `WEREAD_RS_AUTO_MENU`（v0.8.0）
 - [x] 修复（2026-12-29，v0.8.1）：分页绘制按页行区间裁剪，消除页底下一行顶部露出的半行残字
+- [x] M17.1 书架自动刷新（2026-12-29，v0.10.1）：窗口重新获得焦点且停在书架页时静默调用 `/shelf/sync` 更新书架（`reload_shelf_ex(silent=true)`：不切 Loading、非鉴权错误不覆盖旧列表）；实测云端书架 164 本含新加《科学管理原理》（336760）
 - [x] M17 富文本排版（2026-12-29）：`web.rs` 重写 XHTML 解析为块列表，`html_to_content` 输出块/行内标记（标题 h1 题号+题名、节标题 h2/h3、小标题 h4–h6、引文/署名、下划线/斜体），`html_to_text` 剥标记保持纯文本；`reader_ui.rs` 按块类型取字号/行高/对齐/缩进（居中与右对齐用 `leading_space` 精确摆位），正文改为 `leading_space` 2 字缩进；标题/小标题前后留白加大；`--toc-probe` 新增；`cargo test` 7 项通过（v0.10.0）
 - [x] M16 应用图标（2026-12-29）：`scripts/gen_icon.py` 生成多尺寸 `assets/icon.ico` + `icon_64.rgba` + `icon_256.png`；`build.rs` 嵌入 PE 图标资源（`ExtractIconExW` 可数出 1 组），eframe 窗口/任务栏图标同源；桌面快捷方式沿用 exe 第 0 号图标并刷新图标缓存（v0.9.0）

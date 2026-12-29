@@ -1,6 +1,6 @@
 [package]
 name = "wereadcraft"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2021"
 description = "纯原生 Rust 的微信读书 Windows 桌面客户端（egui/eframe，扫码登录）"
 license = "MIT"
