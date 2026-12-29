@@ -608,7 +608,6 @@ impl App {
             }
 
             // 4) 绘制当前页（或滑动过渡的两页；含插图块）
-            let p = ui.painter().with_clip_rect(content_rect);
             if matches!(r.status, ReaderStatus::Ready) {
                 if let Some(layout) = &r.layout {
                     let images = &r.images;
@@ -618,6 +617,21 @@ impl App {
                         let Some(&(s, e)) = layout.pages.get(page_idx) else {
                             return;
                         };
+                        // 按本页行区间裁剪：整章 Galley 一次平移绘制，若不按页底裁剪，
+                        // 下一页首行顶部会从本页底部剩余空隙里露出来（被裁掉半行字）。
+                        let rows_n = layout.galley.rows.len();
+                        let page_bottom = if e < rows_n && s < rows_n {
+                            let b = content_rect.top()
+                                + (layout.galley.rows[e].pos.y - layout.galley.rows[s].pos.y);
+                            b.min(content_rect.bottom())
+                        } else {
+                            content_rect.bottom()
+                        };
+                        let page_clip = egui::Rect::from_min_max(
+                            content_rect.min,
+                            egui::pos2(content_rect.right(), page_bottom),
+                        );
+                        let p = ui.painter().with_clip_rect(page_clip);
                         let origin_y = content_rect.top() - layout.galley.rows[s].pos.y;
                         p.galley_with_override_text_color(
                             egui::pos2(content_rect.left() + dx, origin_y),

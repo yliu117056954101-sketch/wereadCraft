@@ -134,3 +134,11 @@
 - **验证（不动鼠标不抢焦点）**：`--layout-probe` 行距 1.5/1.82/2.2 → 3/4/4 页、边距 30→48 每行 22→20 字；`--settings-probe` 旧配置补默认、越界钳制 30/3/1.4/64；`--selftest-prefs` 五项回读一致；屏幕外置窗 + PrintWindow 截图：面板五组控件齐全、滑杆轨道/手柄/选中态可见、`line_spacing=2.2+margin=48` 启动页脚 1/12（默认 1/9）。
 - **产物**：`deliverables/wereadCraft.exe` 9,891,328 B sha256 627c6414… v0.8.0.0。发布时老大 0.7.0 实例占用 exe → 先 Move 到 `backup/wereadCraft-v0.7.0.exe` 再放新 exe（Windows 允许重命名运行中的 exe，不允许覆盖）。
 - **测试纪律**：老大提醒后全程未用 SetCursorPos/mouse_event；截图用「进程置屏幕外（不激活）+ PrintWindow」，前景窗口自始至终未变。
+
+
+## 2026-12-29 修复：页面底部「露半行」（v0.8.1）
+
+- **现象**：老大截图反馈页面底部一行字被裁掉一半（另一页首行上半截露在本页底）。原因：绘制整章 Galley 时只按 `content_rect` 裁剪，而分页是按行高切；当本页最后一行离页底还有空隙（< 下一行行高）时，下一页首行顶部就画进了这段空隙，被内容区底边切掉半行。此前截图没暴露是因为多数页剩余空隙小于行顶留白（约 7px）。
+- **修复（`src/reader_ui.rs` draw_page）**：每页独立裁剪矩形 `content_rect.top → content_rect.top + (rows[e].pos.y - rows[s].pos.y)`（e 为下一页首行下标；末页用 content_rect.bottom()），文字与插图块都在该裁剪下绘制；翻页动画两页各自裁剪。
+- **验证**：debug 构建后离屏截图章节 29 第 1/9 页底部干净无残字；`--font-probe`/`--layout-probe` 输出不变；release 9,891,840 B sha256 a82341d5… FileVersion 0.8.1.0。
+- **发布注意**：老大 0.8.0 实例占用 `deliverables\wereadCraft.exe` → 先改名存 `backup/wereadCraft-v0.8.0.exe` 再复制新 exe（同 v0.7.0 处置），未杀用户进程。
