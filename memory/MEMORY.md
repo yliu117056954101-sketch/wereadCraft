@@ -152,3 +152,12 @@
 - **验证**：`ExtractIconExW(target/release/wereadCraft.exe, -1)` = 1 组；`icon_256.png`/16/32 预览目检；deliverables exe 10,281,984 B sha256 be5b86b9… FileVersion 0.9.0.0；make_shortcut 回读 icon=exe idx0 verify OK。
 - **发布**：老大 0.8.1 实例占用 → 旧 exe 移 `backup\wereadCraft-v0.8.1.exe` 再放新版（连续第 3 次同法，未杀用户进程）。
 - **坑**：rc 用相对路径引用.icon 时要把 rc.exe 的 current_dir 设成 OUT_DIR；Rust `format!` 字符串里插值要单独占行（`\r\n\` 续行后 `{icon_rc}\` 再 `1 VERSIONINFO...`），不能写成 `\{icon_rc}`（会成非法转义）。
+
+
+## 2026-12-29 M17 富文本排版：标题/小标题/引文/行内样式（v0.10.0）
+
+- **现场**：老大截图《最重要的事，只有一件》第 3 章，红框标出「3 / 成功有迹可循」被拆成两段正文且带缩进、「关键产品，关键业务」小标题与正文同样式。抓原书 XHTML（`--chapter-probe 833599 31`，12593 B）证实书源有结构：`h1.secondTitle`（`span.italic>3`+`<br/>`+题名）、`div.border>p.quotation/quotation-right`、`h4.fourthTitle`、3 处 `span.underline`、30 个 `p.content`；根因是 `html_to_text_ex` 只做「块/行内 + h1–h6 加空行」，标签名和 class 全丢，`build_page_layout` 又对所有段落同一 TextFormat + 统一「　　」前缀。
+- **实现（web.rs）**：解析重写为 `parse_blocks` → `Vec<(Blk, String)>`：块类型 Body/Title/TitleNo/Section/SubSection/Quote/QuoteRight/Image；h1 内 `<br/>` 拆为题号行(TitleNo)+题名行(Title)；`p.quotation/quotation-right`、`h4–h6`、`blockquote` 识别；行内用标签栈（修过一次：闭合 `</span>` 无 class 属性导致斜体标记跨行不闭合，改按标签名出栈）输出 `INL_UNDERLINE_ON/OFF`、`INL_ITALIC_ON/OFF`；`html_to_content` 输出带标记（行首 U+E001–E006），`html_to_text` 用 `strip_markers` 剥掉；删旧 `normalize_text`。
+- **实现（reader_ui.rs）**：`build_page_layout` 先 parse 成 `ParaItem`，按 `BlockKind` 取 `block_metrics`：正文 fs / 行高=fs×ls / 首行缩进 2em；TitleNo 1.02× 居中；Title 1.55× 居中；Section 1.30×、SubSection 1.14×（左对齐无缩进）；Quote 0.94× 首行缩进 1.6em；QuoteRight 0.94× 右对齐。居中/右对齐先用 `fonts_mut.layout_no_wrap` 测宽再以 `job.append(text, leading_space, fmt)` 的 leading_space 精确摆位；正文缩进从「　　」前缀改为 leading_space 2em；标题/小标题前后 gap 加大（下一块是标题 0.55 行高，题号后 0.10，标题后 0.60）；下划线 `TextFormat.underline=Stroke`、斜体 `italics=true`。
+- **验证**：`cargo test` 7 项通过（新增 `content_markers_blocks_and_inline`）；截图（屏幕外 PrintWindow，未动鼠标）第 3 章：题号居中、题名大居中、引文缩进、署名右对齐、小标题放大无缩进、正文 2 字缩进、页脚 1/12；release 10,306,560 B sha256 7b2df74e… 0.10.0.0；`--toc-probe` 新增。
+- **限制**：`<b>/<strong>` 未加粗（egui 无粗体合成）；`<br/>` 在正文段里拆成新行但继承同一块类型；引文仅首行缩进（非整块左右缩进）。

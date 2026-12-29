@@ -114,6 +114,33 @@ fn main() -> eframe::Result<()> {
         std::process::exit(0);
     }
 
+    // 目录探针：`wereadCraft.exe --toc-probe <bookId>`（打印目录 uid/idx/level/字数/标题）
+    if let Some(pos) = std::env::args().position(|a| a == "--toc-probe") {
+        let args: Vec<String> = std::env::args().collect();
+        let Some(book_id) = args.get(pos + 1).cloned() else {
+            eprintln!("用法: wereadCraft.exe --toc-probe <bookId>");
+            std::process::exit(2);
+        };
+        let Some(sess) = session::load() else {
+            eprintln!("[toc-probe] 没有已保存的会话，请先扫码登录");
+            std::process::exit(1);
+        };
+        let rt = tokio::runtime::Runtime::new().expect("创建 tokio 运行时失败");
+        match rt.block_on(api::fetch_toc(&sess, &book_id)) {
+            Ok(toc) => {
+                println!("[toc-probe] 共 {} 章", toc.len());
+                for c in &toc {
+                    println!("  uid={} idx={} level={} words={} 《{}》", c.uid, c.idx, c.level, c.word_count, c.title);
+                }
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("[toc-probe] 失败: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     // 章节探针：`wereadCraft.exe --chapter-probe <bookId> <chapterUid>`
     if let Some(pos) = std::env::args().position(|a| a == "--chapter-probe") {
         let args: Vec<String> = std::env::args().collect();

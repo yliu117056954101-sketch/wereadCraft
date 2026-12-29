@@ -176,6 +176,125 @@ pub struct PageAnim {
     pub start: Instant,
 }
 
+/// 段落块类型（对应 `web::BLK_*` 行首标记；正文段无标记）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Body,
+    TitleNo,
+    Title,
+    Section,
+    SubSection,
+    Quote,
+    QuoteRight,
+}
+
+enum ParaItem {
+    Image(String),
+    Text { kind: BlockKind, text: String },
+}
+
+fn parse_para_line(line: &str) -> Option<ParaItem> {
+    if let Some(url) = line.strip_prefix('\u{FFFC}') {
+        return Some(ParaItem::Image(url.trim().to_string()));
+    }
+    let first = line.chars().next()?;
+    let (kind, rest) = match first {
+        crate::web::BLK_TITLE => (BlockKind::Title, &line[first.len_utf8()..]),
+        crate::web::BLK_TITLE_NO => (BlockKind::TitleNo, &line[first.len_utf8()..]),
+        crate::web::BLK_SECTION => (BlockKind::Section, &line[first.len_utf8()..]),
+        crate::web::BLK_SUBSECTION => (BlockKind::SubSection, &line[first.len_utf8()..]),
+        crate::web::BLK_QUOTE => (BlockKind::Quote, &line[first.len_utf8()..]),
+        crate::web::BLK_QUOTE_RIGHT => (BlockKind::QuoteRight, &line[first.len_utf8()..]),
+        _ => (BlockKind::Body, line),
+    };
+    let text = rest.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(ParaItem::Text {
+        kind,
+        text: text.to_string(),
+    })
+}
+
+/// 把一段正文按行内标记（下划线/斜体）切成同样式的小段：(文本, 下划线, 斜体)。
+fn parse_inline_runs(text: &str) -> Vec<(String, bool, bool)> {
+    fn flush(runs: &mut Vec<(String, bool, bool)>, cur: &mut String, ul: bool, it: bool) {
+        if cur.is_empty() {
+            return;
+        }
+        if let Some(last) = runs.last_mut() {
+            if last.1 == ul && last.2 == it {
+                last.0.push_str(cur);
+                cur.clear();
+                return;
+            }
+        }
+        runs.push((std::mem::take(cur), ul, it));
+    }
+    let mut runs: Vec<(String, bool, bool)> = Vec::new();
+    let mut cur = String::new();
+    let mut ul = false;
+    let mut it = false;
+    for ch in text.chars() {
+        match ch {
+            crate::web::INL_UNDERLINE_ON => {
+                flush(&mut runs, &mut cur, ul, it);
+                ul = true;
+            }
+            crate::web::INL_UNDERLINE_OFF => {
+                flush(&mut runs, &mut cur, ul, it);
+                ul = false;
+            }
+            crate::web::INL_ITALIC_ON => {
+                flush(&mut runs, &mut cur, ul, it);
+                it = true;
+            }
+            crate::web::INL_ITALIC_OFF => {
+                flush(&mut runs, &mut cur, ul, it);
+                it = false;
+            }
+            c if crate::web::is_content_marker(c) => {}
+            c => cur.push(c),
+        }
+    }
+    flush(&mut runs, &mut cur, ul, it);
+    runs
+}
+
+/// 各类块的排版参数：字号、行高、对齐、首行缩进（px）。
+/// 第一性原理：标题靠字号阶梯 + 居中建立层级，引文靠缩进/右对齐区分，正文才用 2 字首行缩进。
+fn block_metrics(kind: BlockKind, fs: f32, ls: f32, body_lh: f32) -> (f32, f32, egui::Align, f32) {
+    let lh_for = |size: f32, k: f32| (size * ls * k).round().max(size + 1.0);
+    match kind {
+        BlockKind::Body => (fs, body_lh, egui::Align::LEFT, fs * 2.0),
+        BlockKind::TitleNo => {
+            let s = fs * 1.02;
+            (s, lh_for(s, 0.85), egui::Align::Center, 0.0)
+        }
+        BlockKind::Title => {
+            let s = fs * 1.55;
+            (s, lh_for(s, 1.0), egui::Align::Center, 0.0)
+        }
+        BlockKind::Section => {
+            let s = fs * 1.30;
+            (s, lh_for(s, 0.95), egui::Align::LEFT, 0.0)
+        }
+        BlockKind::SubSection => {
+            let s = fs * 1.14;
+            (s, lh_for(s, 0.95), egui::Align::LEFT, 0.0)
+        }
+        BlockKind::Quote => {
+            let s = fs * 0.94;
+            (s, lh_for(s, 1.0), egui::Align::LEFT, fs * 1.6)
+        }
+        BlockKind::QuoteRight => {
+            let s = fs * 0.94;
+            (s, lh_for(s, 1.0), egui::Align::RIGHT, 0.0)
+        }
+    }
+}
+
 /// 用 egui 真实字体度量把整章排成一个 Galley，再按可用高度切页。
 pub fn build_page_layout(
     ctx: &egui::Context,
@@ -192,58 +311,109 @@ pub fn build_page_layout(
 ) -> PageLayout {
     use egui::text::{LayoutJob, TextFormat};
     use egui::{FontFamily, FontId};
-    let body_family = FontFamily::Name(Arc::from("reading"));
-    // 第一性原理：行高 = 字号 × 行距倍数；段间距随行高按比例（0.30 行）走，保证节奏一致
-    let line_h = (font_size * line_spacing).round().max(font_size + 1.0);
-    let body = TextFormat {
-        font_id: FontId::new(font_size, body_family.clone()),
+    let reading_family = FontFamily::Name(Arc::from("reading"));
+    // 第一性原理：行高 = 字号 × 行距倍数；段间距随行高按比例走，保证节奏一致
+    let line_h_body = (font_size * line_spacing).round().max(font_size + 1.0);
+    let mkfmt = |size: f32, lh: f32| TextFormat {
+        font_id: FontId::new(size, reading_family.clone()),
         color: egui::Color32::BLACK,
-        line_height: Some(line_h),
-        ..Default::default()
-    };
-    let gap = TextFormat {
-        font_id: FontId::new((font_size * 0.35).max(4.0), body_family),
-        color: egui::Color32::BLACK,
-        line_height: Some((line_h * 0.30).round().max(2.0)),
+        line_height: Some(lh.max(size + 1.0).round()),
         ..Default::default()
     };
 
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
-    let _ = title; // 章节正文自带标题行，不再重复拼接
-    let paras: Vec<&str> = content
+    let _ = title; // 章节正文自带标题块，不再重复拼接
+    let paras: Vec<ParaItem> = content
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .filter_map(parse_para_line)
         .collect();
     // 插图：每张图占一个「零宽字符空行」，行高=显示高度+20，渲染时把图贴在该行上
     let mut image_specs: Vec<(String, f32, f32)> = Vec::new();
-    for (i, p) in paras.iter().enumerate() {
-        if let Some(url) = p.strip_prefix('\u{FFFC}') {
-            let url = url.trim().to_string();
-            let (iw, ih) = image_dims.get(&url).copied().unwrap_or((1000, 700));
-            let max_h = (height * 0.80).max(120.0);
-            let scale = (width / iw as f32).min(max_h / ih as f32).min(1.0);
-            let scale = if scale > 0.0 { scale } else { 1.0 };
-            let (dw, dh) = (iw as f32 * scale, ih as f32 * scale);
-            let ph = TextFormat {
-                font_id: FontId::new(8.0, FontFamily::Proportional),
+    for (idx, p) in paras.iter().enumerate() {
+        match p {
+            ParaItem::Image(url) => {
+                let (iw, ih) = image_dims.get(url).copied().unwrap_or((1000, 700));
+                let max_h = (height * 0.80).max(120.0);
+                let scale = (width / iw as f32).min(max_h / ih as f32).min(1.0);
+                let scale = if scale > 0.0 { scale } else { 1.0 };
+                let (dw, dh) = (iw as f32 * scale, ih as f32 * scale);
+                let ph = TextFormat {
+                    font_id: FontId::new(8.0, FontFamily::Proportional),
+                    color: egui::Color32::BLACK,
+                    line_height: Some((dh + 20.0).round()),
+                    ..Default::default()
+                };
+                job.append("\u{200B}\n", 0.0, ph);
+                image_specs.push((url.clone(), dw, dh));
+            }
+            ParaItem::Text { kind, text } => {
+                let (fs, lh, align, first_indent) =
+                    block_metrics(*kind, font_size, line_spacing, line_h_body);
+                let runs = parse_inline_runs(text);
+                // 居中/右对齐需要先量出本段总宽，再用 leading_space 精确摆位
+                let total_w: f32 = if align != egui::Align::LEFT {
+                    runs.iter()
+                        .map(|(t, ul, it)| {
+                            let mut f = mkfmt(fs, lh);
+                            f.italics = *it;
+                            if *ul {
+                                f.underline = egui::Stroke::new(1.0, egui::Color32::BLACK);
+                            }
+                            ctx.fonts_mut(|fo| {
+                                fo.layout_no_wrap(t.clone(), f.font_id.clone(), egui::Color32::BLACK)
+                            })
+                            .size()
+                            .x
+                        })
+                        .sum()
+                } else {
+                    0.0
+                };
+                let lead = match align {
+                    egui::Align::Center => ((width - total_w) * 0.5).max(0.0),
+                    egui::Align::RIGHT => (width - total_w).max(0.0),
+                    _ => first_indent,
+                };
+                let mut first = true;
+                for (t, ul, it) in runs {
+                    let mut f = mkfmt(fs, lh);
+                    f.italics = it;
+                    if ul {
+                        f.underline = egui::Stroke::new(1.0, egui::Color32::BLACK);
+                    }
+                    let lead_now = if first { lead } else { 0.0 };
+                    job.append(&t, lead_now, f);
+                    first = false;
+                }
+                job.append("\n", 0.0, mkfmt(fs, lh));
+            }
+        }
+        // 段间距：下一段是文字才插（图块自带上下留白）；标题/小标题前后留白更大
+        let next_kind = match paras.get(idx + 1) {
+            Some(ParaItem::Text { kind, .. }) => Some(*kind),
+            _ => None,
+        };
+        if let Some(nk) = next_kind {
+            let gap_h = match nk {
+                BlockKind::Title | BlockKind::TitleNo | BlockKind::Section | BlockKind::SubSection => {
+                    line_h_body * 0.55
+                }
+                _ => match p {
+                    ParaItem::Text { kind: BlockKind::Title, .. } => line_h_body * 0.60,
+                    ParaItem::Text { kind: BlockKind::TitleNo, .. } => line_h_body * 0.10,
+                    _ => line_h_body * 0.30,
+                },
+            };
+            let gfmt = TextFormat {
+                font_id: FontId::new((font_size * 0.35).max(4.0), reading_family.clone()),
                 color: egui::Color32::BLACK,
-                line_height: Some((dh + 20.0).round()),
+                line_height: Some(gap_h.round().max(2.0)),
                 ..Default::default()
             };
-            job.append("\u{200B}\n", 0.0, ph);
-            image_specs.push((url, dw, dh));
-        } else {
-            job.append(&format!("　　{}\n", p), 0.0, body.clone());
-            // 段间距（下一段也是文字时才插；图块自带上下留白）
-            let next_is_text = paras
-                .get(i + 1)
-                .map(|n| !n.starts_with('\u{FFFC}'))
-                .unwrap_or(false);
-            if next_is_text {
-                job.append("\u{00A0}\n", 0.0, gap.clone());
-            }
+            job.append("\u{00A0}\n", 0.0, gfmt);
         }
     }
     // 去掉末尾换行：Galley 对结尾 \n 会多排一个空行，导致最后一页多出空白页
@@ -275,7 +445,11 @@ pub fn build_page_layout(
         }
     }
     let total_chars = galley.job.text.chars().count().max(1);
-    let content_chars = content.chars().count().max(1);
+    let content_chars = content
+        .chars()
+        .filter(|c| !crate::web::is_content_marker(*c))
+        .count()
+        .max(1);
     let mut pages: Vec<(usize, usize)> = Vec::new();
     let mut page_offsets: Vec<usize> = Vec::new();
     let mut chars_before = 0usize;

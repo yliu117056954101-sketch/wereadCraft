@@ -534,17 +534,135 @@ impl WebSession {
     }
 }
 
-/// 把章节 XHTML 粗加工为可读纯文本（按段落换行，实体解码）。
-pub fn html_to_text(html: &str) -> String {
-    html_to_text_ex(html, false)
+/// 正文块类型 / 行内样式标记（Unicode 私用区 U+E000–U+E01F，随正文传给分页器；`html_to_text` 会剥掉）。
+/// 目的：保留书源 XHTML 的标题层级、引文块、下划线/斜体，供分页器分别排版。
+pub const BLK_TITLE: char = '\u{E001}'; // 章标题题名（h1，居中大字号）
+pub const BLK_TITLE_NO: char = '\u{E002}'; // 章标题里的题号行（h1 内 <br/> 之前，如“3”，居中）
+pub const BLK_SECTION: char = '\u{E003}'; // 节标题 h2/h3（左对齐、无缩进、放大）
+pub const BLK_SUBSECTION: char = '\u{E004}'; // 小标题 h4–h6（左对齐、无缩进、略放大）
+pub const BLK_QUOTE: char = '\u{E005}'; // 引文正文（p.quotation / blockquote）
+pub const BLK_QUOTE_RIGHT: char = '\u{E006}'; // 引文署名（p.quotation-right，右对齐）
+pub const INL_UNDERLINE_ON: char = '\u{E010}';
+pub const INL_UNDERLINE_OFF: char = '\u{E011}';
+pub const INL_ITALIC_ON: char = '\u{E012}';
+pub const INL_ITALIC_OFF: char = '\u{E013}';
+
+/// 是否为排版控制标记（私用区）。
+pub fn is_content_marker(c: char) -> bool {
+    ('\u{E000}'..='\u{E01F}').contains(&c)
 }
 
-/// 生成带插图占位标记的正文：图片位置输出一行 `\u{FFFC}<url>`（供分页器插入图片块）。
-pub fn html_to_content(html: &str) -> String {
-    html_to_text_ex(html, true)
+/// 去掉所有排版控制标记，得到纯文本。
+pub fn strip_markers(s: &str) -> String {
+    s.chars().filter(|c| !is_content_marker(*c)).collect()
 }
 
-fn html_to_text_ex(html: &str, include_images: bool) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blk {
+    Body,
+    Title,
+    TitleNo,
+    Section,
+    SubSection,
+    Quote,
+    QuoteRight,
+    Image,
+}
+
+fn marker_for(k: Blk) -> Option<char> {
+    Some(match k {
+        Blk::Title => BLK_TITLE,
+        Blk::TitleNo => BLK_TITLE_NO,
+        Blk::Section => BLK_SECTION,
+        Blk::SubSection => BLK_SUBSECTION,
+        Blk::Quote => BLK_QUOTE,
+        Blk::QuoteRight => BLK_QUOTE_RIGHT,
+        Blk::Body | Blk::Image => return None,
+    })
+}
+
+/// 由标签名+属性判块类型；非块级标签返回 None。
+fn block_kind_of(name: &str, tag_trim: &str) -> Option<Blk> {
+    match name {
+        "h1" => Some(Blk::Title),
+        "h2" | "h3" => Some(Blk::Section),
+        "h4" | "h5" | "h6" => Some(Blk::SubSection),
+        "blockquote" => Some(Blk::Quote),
+        "p" | "div" | "section" | "article" | "li" | "tr" | "td" | "th" => {
+            let class = extract_attr(tag_trim, "class")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if class.contains("quotation-right") {
+                Some(Blk::QuoteRight)
+            } else if class.contains("quotation") {
+                Some(Blk::Quote)
+            } else {
+                Some(Blk::Body)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// 行内样式标签：返回 (是否下划线类, 是否斜体类)。
+fn inline_style_of(name: &str, tag_trim: &str) -> (bool, bool) {
+    let class = extract_attr(tag_trim, "class")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let under = matches!(name, "u" | "ins") || (name == "span" && class.contains("underline"));
+    let italic =
+        matches!(name, "i" | "em") || (name == "span" && class.contains("italic"));
+    (under, italic)
+}
+
+/// 合并空白（不动控制标记），按段落/换行切分后入列。
+fn flush_block(lines: &mut Vec<(Blk, String)>, kind: Blk, buf: &mut String) {
+    let raw = std::mem::take(buf);
+    if raw.is_empty() {
+        return;
+    }
+    let cleaned: Vec<String> = raw
+        .split('\n')
+        .filter_map(|seg| {
+            let trimmed = seg.trim();
+            if trimmed.is_empty() || strip_markers(trimmed).trim().is_empty() {
+                return None;
+            }
+            let mut out = String::new();
+            let mut prev_space = false;
+            for ch in trimmed.chars() {
+                if ch.is_whitespace() {
+                    if !prev_space {
+                        out.push(' ');
+                    }
+                    prev_space = true;
+                } else {
+                    out.push(ch);
+                    prev_space = false;
+                }
+            }
+            Some(out)
+        })
+        .collect();
+    if cleaned.is_empty() {
+        return;
+    }
+    if kind == Blk::Title && cleaned.len() > 1 {
+        // 章标题内有 <br/>（题号 + 题名）：除最后一行外都按「题号行」排版
+        let last = cleaned.len() - 1;
+        for (i, seg) in cleaned.into_iter().enumerate() {
+            let k = if i == last { Blk::Title } else { Blk::TitleNo };
+            lines.push((k, seg));
+        }
+    } else {
+        for seg in cleaned {
+            lines.push((kind, seg));
+        }
+    }
+}
+
+/// 解析正文 XHTML → 带块/行内标记的行文本。
+fn parse_blocks(html: &str, include_images: bool) -> Vec<(Blk, String)> {
     let lower = html.to_ascii_lowercase();
     let start = lower
         .find("<body")
@@ -552,13 +670,32 @@ fn html_to_text_ex(html: &str, include_images: bool) -> String {
         .unwrap_or(0);
     let end = lower.rfind("</body>").unwrap_or(html.len());
     let body = if start < end { &html[start..end] } else { html };
-    let mut out = String::new();
-    let mut chars = body.char_indices().peekable();
+
+    let mut lines: Vec<(Blk, String)> = Vec::new();
+    let mut buf = String::new();
+    let mut cur_kind = Blk::Body;
     let mut skip_depth: usize = 0;
+    // 行内样式标签栈：(标签名, 下划线类, 斜体类)
+    let mut inline_stack: Vec<(String, bool, bool)> = Vec::new();
+    let mut chars = body.char_indices().peekable();
+
+    // 关闭当前块缓冲；块与块之间未闭合的行内标记在这里收尾
+    macro_rules! close_block {
+        () => {{
+            if inline_stack.iter().any(|e| e.1) {
+                buf.push(INL_UNDERLINE_OFF);
+            }
+            if inline_stack.iter().any(|e| e.2) {
+                buf.push(INL_ITALIC_OFF);
+            }
+            inline_stack.clear();
+            flush_block(&mut lines, cur_kind, &mut buf);
+            cur_kind = Blk::Body;
+        }};
+    }
+
     while let Some((i, c)) = chars.next() {
         if c == '<' {
-            // 找标签结束
-            let mut j = i + 1;
             let bytes: Vec<(usize, char)> = body[i + 1..].char_indices().take(200).collect();
             let mut end_rel = None;
             for (k, ch) in bytes {
@@ -569,7 +706,7 @@ fn html_to_text_ex(html: &str, include_images: bool) -> String {
             }
             let Some(rel_end) = end_rel else { break };
             let tag = &body[i + 1..i + 1 + rel_end];
-            j = i + 1 + rel_end + 1;
+            let j = i + 1 + rel_end + 1;
             let tag_trim = tag.trim();
             let closing = tag_trim.starts_with('/');
             let name_part = tag_trim.trim_start_matches('/').trim_start();
@@ -578,48 +715,69 @@ fn html_to_text_ex(html: &str, include_images: bool) -> String {
                 .take_while(|ch| ch.is_ascii_alphanumeric())
                 .collect::<String>()
                 .to_ascii_lowercase();
-            if include_images && name == "img" && !closing && skip_depth == 0 {
-                if let Some(src) = extract_attr(tag_trim, "src") {
-                    if src.starts_with("https://") || src.starts_with("http://") {
-                        out.push('\n');
-                        out.push('\u{FFFC}');
-                        out.push_str(&src);
-                        out.push('\n');
-                    }
-                }
-            } else if name == "script" || name == "style" {
+
+            if name == "script" || name == "style" {
                 if closing {
                     skip_depth = skip_depth.saturating_sub(1);
                 } else if !tag_trim.ends_with('/') {
                     skip_depth += 1;
                 }
             } else if skip_depth == 0 {
-                let block = matches!(
-                    name.as_str(),
-                    "p" | "div"
-                        | "h1"
-                        | "h2"
-                        | "h3"
-                        | "h4"
-                        | "h5"
-                        | "h6"
-                        | "li"
-                        | "tr"
-                        | "blockquote"
-                        | "section"
-                        | "article"
-                );
-                let single = matches!(name.as_str(), "br" | "hr");
-                if block {
-                    out.push('\n');
-                    if closing || name.starts_with('h') {
-                        out.push('\n');
+                if name == "img" && !closing {
+                    if include_images {
+                        if let Some(src) = extract_attr(tag_trim, "src") {
+                            if src.starts_with("https://") || src.starts_with("http://") {
+                                close_block!();
+                                lines.push((Blk::Image, src));
+                            }
+                        }
                     }
-                } else if single {
-                    out.push('\n');
+                } else if let Some(kind) = block_kind_of(&name, tag_trim) {
+                    if closing {
+                        close_block!();
+                    } else {
+                        // 新块开始前，先把上一块收尾（兼容未闭合的 <p>）
+                        close_block!();
+                        cur_kind = kind;
+                    }
+                } else if name == "br" {
+                    if !closing {
+                        buf.push('\n');
+                    }
+                } else if name == "hr" {
+                    // 分隔线忽略
+                } else if closing {
+                    // 关闭行内样式标签：按标签名在栈里找最近的未闭合项
+                    if let Some(pos) = inline_stack.iter().rposition(|e| e.0 == name) {
+                        let before_ul = inline_stack.iter().filter(|e| e.1).count();
+                        let before_it = inline_stack.iter().filter(|e| e.2).count();
+                        inline_stack.remove(pos);
+                        let after_ul = inline_stack.iter().filter(|e| e.1).count();
+                        let after_it = inline_stack.iter().filter(|e| e.2).count();
+                        if before_ul > 0 && after_ul == 0 {
+                            buf.push(INL_UNDERLINE_OFF);
+                        }
+                        if before_it > 0 && after_it == 0 {
+                            buf.push(INL_ITALIC_OFF);
+                        }
+                    }
+                } else {
+                    let (under, italic) = inline_style_of(&name, tag_trim);
+                    if under || italic {
+                        let before_ul = inline_stack.iter().filter(|e| e.1).count();
+                        let before_it = inline_stack.iter().filter(|e| e.2).count();
+                        inline_stack.push((name.clone(), under, italic));
+                        let after_ul = inline_stack.iter().filter(|e| e.1).count();
+                        let after_it = inline_stack.iter().filter(|e| e.2).count();
+                        if before_ul == 0 && after_ul > 0 {
+                            buf.push(INL_UNDERLINE_ON);
+                        }
+                        if before_it == 0 && after_it > 0 {
+                            buf.push(INL_ITALIC_ON);
+                        }
+                    }
                 }
             }
-            // 跳过已处理的标签
             while let Some(&(k, _)) = chars.peek() {
                 if k < j {
                     chars.next();
@@ -634,7 +792,7 @@ fn html_to_text_ex(html: &str, include_images: bool) -> String {
                 if let Some(semi) = body[i..].find(';').filter(|&s| s <= 10) {
                     let entity = &body[i + 1..i + semi];
                     if let Some(decoded) = decode_entity(entity) {
-                        out.push_str(&decoded);
+                        buf.push_str(&decoded);
                         let target = i + semi + 1;
                         while let Some(&(k, _)) = chars.peek() {
                             if k < target {
@@ -646,13 +804,44 @@ fn html_to_text_ex(html: &str, include_images: bool) -> String {
                         continue;
                     }
                 }
-                out.push('&');
+                buf.push('&');
             } else {
-                out.push(c);
+                buf.push(c);
             }
         }
     }
-    normalize_text(&out)
+    close_block!();
+    lines
+}
+
+/// 把章节 XHTML 粗加工为可读纯文本（按段落换行，实体解码，不带样式标记）。
+pub fn html_to_text(html: &str) -> String {
+    strip_markers(&html_to_content_ex(html, false))
+}
+
+/// 生成带插图占位标记与块/行内样式标记的正文：图片位置输出一行 `\u{FFFC}<url>`，
+/// 文本行行首带 `BLK_*` 标记（正文行无标记），行内带 `INL_*` 标记（供分页器按样式排版）。
+pub fn html_to_content(html: &str) -> String {
+    html_to_content_ex(html, true)
+}
+
+fn html_to_content_ex(html: &str, include_images: bool) -> String {
+    let blocks = parse_blocks(html, include_images);
+    let mut out = String::new();
+    for (kind, text) in blocks {
+        if kind == Blk::Image {
+            out.push('\u{FFFC}');
+            out.push_str(&text);
+            out.push('\n');
+            continue;
+        }
+        if let Some(m) = marker_for(kind) {
+            out.push(m);
+        }
+        out.push_str(&text);
+        out.push('\n');
+    }
+    out
 }
 
 /// 从标签文本中提取属性值（支持双引号/单引号/裸值）。
@@ -716,48 +905,6 @@ fn decode_entity(entity: &str) -> Option<String> {
     }
     None
 }
-
-fn normalize_text(raw: &str) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    for line in raw.split('\n') {
-        let trimmed = line.trim();
-        let collapsed: String = {
-            let mut s = String::new();
-            let mut prev_space = false;
-            for ch in trimmed.chars() {
-                if ch.is_whitespace() {
-                    if !prev_space {
-                        s.push(' ');
-                    }
-                    prev_space = true;
-                } else {
-                    s.push(ch);
-                    prev_space = false;
-                }
-            }
-            s
-        };
-        lines.push(collapsed);
-    }
-    let mut result = String::new();
-    let mut blank_run = 0usize;
-    for l in lines {
-        if l.is_empty() {
-            blank_run += 1;
-            if blank_run <= 1 && !result.is_empty() {
-                result.push('\n');
-            }
-        } else {
-            blank_run = 0;
-            if !result.is_empty() && !result.ends_with('\n') {
-                result.push('\n');
-            }
-            result.push_str(&l);
-        }
-    }
-    result.trim().to_string()
-}
-
 
 // ============================= 进程内缓存 =============================
 // 目的：阅读时避免每章重复「初始化网页会话 + 拉 600KB 阅读页取 psvts」；
@@ -938,6 +1085,32 @@ mod tests {
         let s = reader_checksum(&p);
         assert!(!s.is_empty());
         assert!(s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn content_markers_blocks_and_inline() {
+        let html = r#"<html><body>
+        <h1 class="secondTitle"><span class="italic">3</span><br/>成功有迹可循</h1>
+        <div class="border">
+          <p class="quotation">一次只做一件事的人，才会领先于这个世界。</p>
+          <p class="quotation-right">——奥格·曼狄诺</p>
+        </div>
+        <p class="content">用心做好这件事，<u>下划线</u>与<span class="underline">甲</span>。</p>
+        <h4 class="fourthTitle">关键产品，关键业务</h4>
+        </body></html>"#;
+        let c = html_to_content(html);
+        assert!(c.contains("\u{E002}\u{E012}3\u{E013}\n"), "题号行: {:?}", c);
+        assert!(c.contains("\u{E001}成功有迹可循\n"), "章标题: {:?}", c);
+        assert!(c.contains("\u{E005}一次只做一件事的人，才会领先于这个世界。\n"));
+        assert!(c.contains("\u{E006}——奥格·曼狄诺\n"));
+        assert!(c.contains("\u{E004}关键产品，关键业务\n"));
+        assert!(c.contains(&format!("用心做好这件事，{}下划线{}与{}甲{}。", INL_UNDERLINE_ON, INL_UNDERLINE_OFF, INL_UNDERLINE_ON, INL_UNDERLINE_OFF)));
+        // 纯文本出口不带任何控制标记
+        let t = html_to_text(html);
+        assert!(!t.chars().any(is_content_marker), "残留标记: {:?}", t);
+        assert!(t.contains("成功有迹可循"));
+        assert!(t.contains("关键产品，关键业务"));
+        assert!(t.contains("下划线与甲"));
     }
 
     #[test]
