@@ -124,3 +124,13 @@
 - **实现**：新 `src/fonts.rs`（原 main.rs `setup_cjk_fonts` 迁入并扩展）：8 候选（思源宋体/思源黑体/霞鹜文楷/华文中宋/华文宋体/楷体/仿宋/宋体，路径 `C://Windows//Fonts` + 用户字体目录同名探测）；可用者全载入为 `rf_<id>`，`reading` 族 = 所选 + `cjk` 兜底；`apply(ctx, idx)` 只克隆 base FontDefinitions 重挂族再 `ctx.set_fonts`（FontData Arc 共享，不重读盘）。默认 `noto_serif` 思源宋体（缺失回退第一个可用）。`Prefs` 加 `font: String`（去 Copy）。`PageLayout.key` 变 5 元组含字体下标。`reader_ui` 顶栏加字体下拉（`Action::SetFont`）；460 宽顶栏压缩：窄窗（<470）目录下拉去掉「目录：」前缀、标题截 6 字，字体名补全角空格到 4 字宽定宽；否则「收起」被挤掉。新 CLI `--font-probe`（离屏 egui Context 逐字体排版）。版本 0.6.2 → 0.7.0。
 - **验证**：`--font-probe` 7 可用字体各 2 页/28 行/606 字形（等宽 CJK 行数一致合理）；debug 实例截图：默认思源宋体渲染清晰无方框、下拉 7 项、切换楷体渲染变楷体、`settings.json` 落盘 `"font":"noto_serif"`；release 9,818,112 B sha256 403e96f6…，FileVersion 0.7.0.0，`--font-probe` 通过。
 - **教训（测试纪律）**：老大明确不高兴测试占用他的鼠标——验证 GUI 不许再用 SetCursorPos/mouse_event 真实点击与强置前抢焦点；改用离屏探针、改配置重启 + PrintWindow 后台截图，或请老大自己点。另：功能做完必须 `build.ps1 -Release` 并替换 `deliverables/wereadCraft.exe`，否则老大双击快捷方式看到的还是旧版（本次「字体选择没有了」即此因）。
+
+
+## 2026-12-29 M15 阅读设置面板 + 行距/边距可调（v0.8.0）
+
+- **对标**：微信读书 Mac/移动端底部设置（字号滑杆显示数值、行距、边距、4 种背景、翻页方式）；多看/Kindle「行距/页边距/段距」自由度；Apple Books 只有字体/字号/主题。我们的差距：只有字号/主题/字体，行距与边距写死（行高 1.82em、左右 30px、段距 0.55em）。
+- **第一性原理**：版面自由度 = 屏宽 − 2×边距（决定每行字数）× 字号 × 行距（决定每页行数）；段距随行高按 0.30 比例走。所有参数进入分页缓存键 `(uid,w,h,字号*10,字体,行距*100,边距)`，任一变化重建 Galley 并按行比例（KeepRatio）保留当前位置。
+- **实现**：`session::Prefs` 增 `line_spacing`(1.40–2.40，默认 1.82) 与 `margin`(16–64px，默认 30)，`load_prefs` 钳制、老配置缺省兼容；`build_page_layout` 增两参并参数化行高/段距；`reader_ui`：顶栏精简为「← 书架 / 目录 / 收起」，新增底部 232px 设置面板（主题 4 选 / 字体 wrap / 字号 A- 滑杆 A+ / 行距 / 边距），面板内改写 `ui.visuals_mut()` 的滑块取色（默认主题下 inactive.bg_fill 与面板底色相同导致轨道/手柄不可见，改用 bar_bg→fg 混色、选中用 bar_bg→accent 0.85）；面板区域点击不触发翻页（`SETTINGS_PANEL_H`）；键盘 +/- 保留；新增 `--layout-probe` / `--settings-probe` / `--selftest-prefs`，开发开关 `WEREAD_RS_AUTO_MENU`（启动即展开菜单，供后台截图）。
+- **验证（不动鼠标不抢焦点）**：`--layout-probe` 行距 1.5/1.82/2.2 → 3/4/4 页、边距 30→48 每行 22→20 字；`--settings-probe` 旧配置补默认、越界钳制 30/3/1.4/64；`--selftest-prefs` 五项回读一致；屏幕外置窗 + PrintWindow 截图：面板五组控件齐全、滑杆轨道/手柄/选中态可见、`line_spacing=2.2+margin=48` 启动页脚 1/12（默认 1/9）。
+- **产物**：`deliverables/wereadCraft.exe` 9,891,328 B sha256 627c6414… v0.8.0.0。发布时老大 0.7.0 实例占用 exe → 先 Move 到 `backup/wereadCraft-v0.7.0.exe` 再放新 exe（Windows 允许重命名运行中的 exe，不允许覆盖）。
+- **测试纪律**：老大提醒后全程未用 SetCursorPos/mouse_event；截图用「进程置屏幕外（不激活）+ PrintWindow」，前景窗口自始至终未变。

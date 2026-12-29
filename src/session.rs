@@ -149,7 +149,15 @@ pub fn mask_token(token: &str) -> String {
     format!("{}…（{} 字符）", prefix, token.chars().count())
 }
 
-/// 阅读偏好（字号 / 主题 / 字体），落 `settings.json`（与 session.json 同目录）。
+/// 阅读偏好（字号 / 主题 / 字体 / 行距 / 页边距），落 `settings.json`（与 session.json 同目录）。
+/// 新增字段缺省时由 `#[serde(default)]` 走 `Default`，老版本 settings.json 可平滑升级。
+pub const LINE_SPACING_MIN: f32 = 1.40;
+pub const LINE_SPACING_MAX: f32 = 2.40;
+pub const LINE_SPACING_DEFAULT: f32 = 1.82;
+pub const MARGIN_MIN: f32 = 16.0;
+pub const MARGIN_MAX: f32 = 64.0;
+pub const MARGIN_DEFAULT: f32 = 30.0;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -158,6 +166,10 @@ pub struct Prefs {
     pub theme: u8,
     /// 正文字体 id（见 `fonts::READING_FONTS`）；空 = 默认（思源宋体，缺失回退）
     pub font: String,
+    /// 行距倍数（行高 = 字号 × line_spacing）
+    pub line_spacing: f32,
+    /// 左右页边距（px）
+    pub margin: f32,
 }
 
 impl Default for Prefs {
@@ -166,6 +178,8 @@ impl Default for Prefs {
             font_size: 18.0,
             theme: 0,
             font: String::new(),
+            line_spacing: LINE_SPACING_DEFAULT,
+            margin: MARGIN_DEFAULT,
         }
     }
 }
@@ -182,6 +196,8 @@ pub fn load_prefs() -> Prefs {
                     font_size: p.font_size.clamp(14.0, 30.0),
                     theme: p.theme.min(3),
                     font: p.font,
+                    line_spacing: p.line_spacing.clamp(LINE_SPACING_MIN, LINE_SPACING_MAX),
+                    margin: p.margin.clamp(MARGIN_MIN, MARGIN_MAX),
                 };
             }
         }

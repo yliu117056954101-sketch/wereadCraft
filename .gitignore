@@ -1,6 +1,7 @@
 # Rust
 /target/
 /deliverables/*.exe
+/backup/*.exe
 /deliverables/wereadCraft-data/
 **/*.rs.bk
 

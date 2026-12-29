@@ -181,7 +181,10 @@ fn main() -> eframe::Result<()> {
         let dims = std::collections::HashMap::new();
         for &i in fonts::available() {
             fonts::apply(&ctx, i);
-            let lay = reader_ui::build_page_layout(&ctx, "", &sample, 400.0, 600.0, 18.0, 1, &dims, i as i32);
+            let lay = reader_ui::build_page_layout(
+                &ctx, "", &sample, 400.0, 600.0, 18.0, 1, &dims, i as i32,
+                session::LINE_SPACING_DEFAULT, session::MARGIN_DEFAULT,
+            );
             let rows = lay.galley.rows.len();
             let chars: usize = lay.galley.job.text.chars().count();
             let glyphs: usize = lay.galley.rows.iter().map(|r| r.row.glyphs.len()).sum();
@@ -197,6 +200,75 @@ fn main() -> eframe::Result<()> {
             );
         }
         std::process::exit(0);
+    }
+
+    // 版式探针：`wereadCraft.exe --layout-probe`（离屏验证 字号/行距/边距 对分页的影响）
+    if std::env::args().any(|a| a == "--layout-probe") {
+        let ctx = egui::Context::default();
+        fonts::init(&ctx, "");
+        let para = "　　第一性原理要求回到版面本身：一页能放多少字、每行多少字，由屏宽、页边距、字号、行距共同决定。\
+行距放大，同样高度里的行数减少；边距放大，每行字数减少；字号放大，行数与每行字数同时减少。\
+因此版式参数必须进入分页缓存的键，任一参数变化都重建分页，同时按行比例保留当前阅读位置。";
+        let mut sample = String::new();
+        for _ in 0..8 {
+            sample.push_str(para);
+            sample.push('\n');
+        }
+        let dims = std::collections::HashMap::new();
+        let win_w = 460.0f32;
+        println!("[layout-probe] 窗宽 {} 文字区高 600 字号 18 字体 思源宋体", win_w);
+        for &ls in &[1.50f32, session::LINE_SPACING_DEFAULT, 2.20] {
+            for &mg in &[16.0f32, session::MARGIN_DEFAULT, 48.0] {
+                let w = win_w - 2.0 * mg;
+                let lay = reader_ui::build_page_layout(
+                    &ctx, "", &sample, w, 600.0, 18.0, 1, &dims, 0, ls, mg,
+                );
+                println!(
+                    "  行距 {:.2} 边距 {:>4.0} -> 文字宽 {:>5.1} / {} 页 / {} 行 / 当页首行 {} 字",
+                    ls, mg, w, lay.pages.len(), lay.galley.rows.len(),
+                    lay.galley.rows.first().map(|r| r.row.glyphs.len()).unwrap_or(0)
+                );
+            }
+        }
+        std::process::exit(0);
+    }
+
+    // 设置探针：`wereadCraft.exe --settings-probe`（打印实际读到的偏好，验证 serde 缺省与钳制）
+    if std::env::args().any(|a| a == "--settings-probe") {
+        let p = session::load_prefs();
+        println!(
+            "[settings-probe] font_size={} theme={} font={:?} line_spacing={} margin={}",
+            p.font_size, p.theme, p.font, p.line_spacing, p.margin
+        );
+        std::process::exit(0);
+    }
+
+    // 偏好自检：`wereadCraft.exe --selftest-prefs`（写入→回读一致性；配 WEREAD_RS_DATA_DIR 用临时目录）
+    if std::env::args().any(|a| a == "--selftest-prefs") {
+        let p = session::Prefs {
+            font_size: 20.0,
+            theme: 2,
+            font: "simkai".into(),
+            line_spacing: 2.1,
+            margin: 40.0,
+        };
+        if let Err(e) = session::save_prefs(&p) {
+            eprintln!("[selftest-prefs] 保存失败: {}", e);
+            std::process::exit(1);
+        }
+        let q = session::load_prefs();
+        let ok = q.font_size == p.font_size
+            && q.theme == p.theme
+            && q.font == p.font
+            && (q.line_spacing - p.line_spacing).abs() < 1e-6
+            && (q.margin - p.margin).abs() < 1e-6;
+        println!(
+            "[selftest-prefs] 保存→回读 {} -> font_size={} theme={} font={} line_spacing={} margin={} ({})",
+            if ok { "OK" } else { "不一致" },
+            q.font_size, q.theme, q.font, q.line_spacing, q.margin,
+            session::prefs_path().display()
+        );
+        std::process::exit(if ok { 0 } else { 1 });
     }
 
     let options = eframe::NativeOptions {
@@ -330,6 +402,9 @@ struct App {
     theme: ReaderTheme,
     /// 当前正文字体（`fonts::READING_FONTS` 下标）
     font: usize,
+    /// 行距倍数 / 左右页边距（px）
+    line_spacing: f32,
+    margin: f32,
     // 会话
     session: Option<Session>,
 }
@@ -344,6 +419,8 @@ impl App {
         let session = session::load();
         let prefs = session::load_prefs();
         let font = fonts::init(&cc.egui_ctx, &prefs.font);
+        let line_spacing = prefs.line_spacing;
+        let margin = prefs.margin;
         let mut app = App {
             rt,
             login_tx,
@@ -375,6 +452,8 @@ impl App {
             reader: None,
             font_size: prefs.font_size,
             font,
+            line_spacing,
+            margin,
             theme: match prefs.theme {
                 1 => ReaderTheme::Warm,
                 2 => ReaderTheme::Green,
@@ -463,6 +542,8 @@ impl App {
             font_size: self.font_size,
             theme: self.theme as u8,
             font: fonts::id(self.font).to_string(),
+            line_spacing: self.line_spacing,
+            margin: self.margin,
         };
         if let Err(e) = session::save_prefs(&prefs) {
             eprintln!("[prefs] 保存失败: {}", e);
@@ -486,7 +567,8 @@ impl App {
             content: String::new(),
             status: ReaderStatus::LoadingToc,
             sync_msg: String::new(),
-            controls: false,
+            // 开发用：WEREAD_RS_AUTO_MENU=1 启动即展开阅读菜单（截图核对设置面板用）
+            controls: std::env::var("WEREAD_RS_AUTO_MENU").is_ok(),
             layout: None,
             page: 0,
             pending_page: PendingPage::Start,

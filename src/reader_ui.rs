@@ -154,8 +154,8 @@ pub struct PageLayout {
     pub page_offsets: Vec<usize>,
     /// 插图块：落在哪一行（占位行）、显示尺寸、url
     pub image_blocks: Vec<ImageBlock>,
-    /// (chapter_uid, 宽, 高, 字号*10, 字体下标)
-    pub key: (i64, i32, i32, i32, i32),
+    /// (chapter_uid, 宽, 高, 字号*10, 字体下标, 行距*100, 边距)
+    pub key: (i64, i32, i32, i32, i32, i32, i32),
 }
 
 #[derive(Clone)]
@@ -165,6 +165,9 @@ pub struct ImageBlock {
     pub w: f32,
     pub h: f32,
 }
+
+/// 底部阅读设置面板高度（覆盖在页面下方，面板打开时点击面板区域不触发翻页）。
+pub const SETTINGS_PANEL_H: f32 = 232.0;
 
 #[derive(Clone, Copy)]
 pub struct PageAnim {
@@ -184,20 +187,24 @@ pub fn build_page_layout(
     chapter_uid: i64,
     image_dims: &std::collections::HashMap<String, (u32, u32)>,
     font_key: i32,
+    line_spacing: f32,
+    margin: f32,
 ) -> PageLayout {
     use egui::text::{LayoutJob, TextFormat};
     use egui::{FontFamily, FontId};
     let body_family = FontFamily::Name(Arc::from("reading"));
+    // 第一性原理：行高 = 字号 × 行距倍数；段间距随行高按比例（0.30 行）走，保证节奏一致
+    let line_h = (font_size * line_spacing).round().max(font_size + 1.0);
     let body = TextFormat {
         font_id: FontId::new(font_size, body_family.clone()),
         color: egui::Color32::BLACK,
-        line_height: Some((font_size * 1.82).round()),
+        line_height: Some(line_h),
         ..Default::default()
     };
     let gap = TextFormat {
         font_id: FontId::new((font_size * 0.35).max(4.0), body_family),
         color: egui::Color32::BLACK,
-        line_height: Some((font_size * 0.55).round()),
+        line_height: Some((line_h * 0.30).round().max(2.0)),
         ..Default::default()
     };
 
@@ -311,18 +318,10 @@ pub fn build_page_layout(
             height.round() as i32,
             (font_size * 10.0).round() as i32,
             font_key,
+            (line_spacing * 100.0).round() as i32,
+            margin.round() as i32,
         ),
     }
-}
-
-/// 把中文标签补全角空格到 `width` 个字宽（egui 按钮宽度由文字决定，用来定宽）。
-fn pad_cjk(s: &str, width: usize) -> String {
-    let n = s.chars().count();
-    let mut out = String::from(s);
-    for _ in n..width {
-        out.push('　');
-    }
-    out
 }
 
 impl App {
@@ -381,21 +380,21 @@ impl App {
             None,
             Back,
             Goto(usize, PendingPage),
-            FontDelta(f32),
             SetFont(usize),
-            ThemeNext,
+            SetTheme(ReaderTheme),
             ToggleControls,
             Retry,
         }
         let theme = self.theme;
         let font_size = self.font_size;
         let font_idx = self.font;
+        let line_spacing = self.line_spacing;
+        let margin_x = self.margin;
 
         let avail = ui.available_rect_before_wrap();
         let (full_rect, page_resp) = ui.allocate_exact_size(avail.size(), egui::Sense::click());
         ui.painter().rect_filled(full_rect, 0.0, theme.bg());
 
-        let margin_x = 30.0;
         let top_h = 40.0;
         let bottom_h = 36.0;
         let content_rect = egui::Rect::from_min_max(
@@ -455,13 +454,17 @@ impl App {
             if page_resp.clicked() {
                 if let Some(pos) = page_resp.interact_pointer_pos() {
                     if pos.y > full_rect.top() + top_h && pos.y < full_rect.bottom() - bottom_h {
-                        let rel = (pos.x - full_rect.left()) / full_rect.width();
-                        if rel < 0.30 {
-                            nav_req = -1;
-                        } else if rel > 0.70 {
-                            nav_req = 1;
-                        } else {
-                            r.controls = !r.controls;
+                        // 设置面板打开时，落在面板上的点击不当作翻页/呼出菜单
+                        let in_panel = r.controls && pos.y > full_rect.bottom() - SETTINGS_PANEL_H;
+                        if !in_panel {
+                            let rel = (pos.x - full_rect.left()) / full_rect.width();
+                            if rel < 0.30 {
+                                nav_req = -1;
+                            } else if rel > 0.70 {
+                                nav_req = 1;
+                            } else {
+                                r.controls = !r.controls;
+                            }
                         }
                     }
                 }
@@ -491,6 +494,8 @@ impl App {
                     h.round() as i32,
                     (font_size * 10.0).round() as i32,
                     font_idx as i32,
+                    (line_spacing * 100.0).round() as i32,
+                    margin_x.round() as i32,
                 );
                 let need_build = r.layout.as_ref().map(|l| l.key != key).unwrap_or(true);
                 if need_build {
@@ -502,7 +507,7 @@ impl App {
                             Some(s as f32 / l.galley.rows.len() as f32)
                         }
                     });
-                    let new_layout = build_page_layout(ctx, &title, &r.content, w, h, font_size, uid, &r.image_dims, font_idx as i32);
+                    let new_layout = build_page_layout(ctx, &title, &r.content, w, h, font_size, uid, &r.image_dims, font_idx as i32, line_spacing, margin_x);
                     let n = new_layout.pages.len().max(1);
                     let ratio = match r.pending_page {
                         PendingPage::KeepRatio(x) => x,
@@ -752,7 +757,7 @@ impl App {
             }
         }
 
-        // ---- 菜单浮层 ----
+        // ---- 菜单浮层：顶部操作条（返回 / 目录 / 收起）+ 底部阅读设置面板 ----
         let ctrl_snapshot = self.reader.as_ref().filter(|r| r.controls).map(|r| {
             (
                 r.current,
@@ -762,6 +767,10 @@ impl App {
                     .collect::<Vec<_>>(),
             )
         });
+        // 设置面板的编辑缓冲：面板关闭时保持原值（不变即不落盘）
+        let mut set_font_size = font_size;
+        let mut set_line_spacing = line_spacing;
+        let mut set_margin = margin_x;
         if let Some((cur_idx, toc_snap)) = ctrl_snapshot {
             let bar_rect = egui::Rect::from_min_size(
                 full_rect.left_top() + egui::vec2(8.0, 5.0),
@@ -787,7 +796,7 @@ impl App {
                         .unwrap_or_else(|| "目录".to_string());
                     let compact = full_rect.width() < 470.0;
                     egui::ComboBox::from_id_salt("toc_combo")
-                        .width(if compact { 96.0 } else { 118.0 })
+                        .width(if compact { 96.0 } else { 160.0 })
                         .selected_text(if compact {
                             cur_title.clone()
                         } else {
@@ -812,35 +821,112 @@ impl App {
                                 }
                             });
                         });
-                    // 字体名补全角空格到 4 字宽，切换不同长度字体名时按钮宽度不跳、不挤后面的按钮
-                    let font_label = pad_cjk(crate::fonts::name(font_idx), 4);
-                    egui::ComboBox::from_id_salt("font_combo")
-                        .width(if compact { 76.0 } else { 84.0 })
-                        .selected_text(font_label)
-                        .show_ui(ui, |ui| {
-                            for &fi in crate::fonts::available() {
-                                if ui
-                                    .selectable_label(fi == font_idx, crate::fonts::name(fi))
-                                    .clicked()
-                                {
-                                    action = Action::SetFont(fi);
-                                }
-                            }
-                        });
-                    if ui.button("A-").clicked() {
-                        action = Action::FontDelta(-1.0);
-                    }
-                    if ui.button("A+").clicked() {
-                        action = Action::FontDelta(1.0);
-                    }
-                    if ui.button(theme.name()).clicked() {
-                        action = Action::ThemeNext;
-                    }
-                    if ui.button("收起").clicked() {
-                        action = Action::ToggleControls;
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("收起").clicked() {
+                            action = Action::ToggleControls;
+                        }
+                    });
                 });
             });
+
+            // ---- 底部设置面板（主题 / 字体 / 字号 / 行距 / 边距）----
+            let panel_rect = egui::Rect::from_min_max(
+                egui::pos2(full_rect.left(), full_rect.bottom() - SETTINGS_PANEL_H),
+                full_rect.max,
+            );
+            ui.painter().rect_filled(
+                panel_rect,
+                egui::CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
+                theme.bar_bg(),
+            );
+            let inner = panel_rect.shrink2(egui::vec2(16.0, 12.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 9.0);
+                ui.spacing_mut().slider_width = 178.0;
+                // 滑块取色改造：默认主题下 inactive.bg_fill 等于面板底色（轨道/手柄看不见），
+                // 这里按「面板底 → 前景色」混出对比轨道，选中/已填充段用主题主色。
+                ui.visuals_mut().widgets.inactive.bg_fill = mix_color(theme.bar_bg(), theme.fg(), 0.18);
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = mix_color(theme.bar_bg(), theme.fg(), 0.18);
+                ui.visuals_mut().widgets.hovered.bg_fill = mix_color(theme.bar_bg(), theme.fg(), 0.30);
+                ui.visuals_mut().widgets.active.bg_fill = mix_color(theme.bar_bg(), theme.fg(), 0.36);
+                ui.visuals_mut().selection.bg_fill = mix_color(theme.bar_bg(), theme.accent(), 0.85);
+                ui.visuals_mut().slider_trailing_fill = true;
+
+                // 主题
+                ui.horizontal(|ui| {
+                    ui.add_sized([42.0, 20.0], egui::Label::new("主题"));
+                    for t in [ReaderTheme::Paper, ReaderTheme::Warm, ReaderTheme::Green, ReaderTheme::Dark] {
+                        if ui.selectable_label(theme == t, t.name()).clicked() {
+                            action = Action::SetTheme(t);
+                        }
+                    }
+                });
+                // 字体
+                ui.horizontal(|ui| {
+                    ui.add_sized([42.0, 20.0], egui::Label::new("字体"));
+                    ui.horizontal_wrapped(|ui| {
+                        for &fi in crate::fonts::available() {
+                            if ui
+                                .selectable_label(fi == font_idx, crate::fonts::name(fi))
+                                .clicked()
+                            {
+                                action = Action::SetFont(fi);
+                            }
+                        }
+                    });
+                });
+                // 字号
+                ui.horizontal(|ui| {
+                    ui.add_sized([42.0, 20.0], egui::Label::new("字号"));
+                    if ui.button("A-").clicked() {
+                        set_font_size = (set_font_size - 1.0).max(14.0);
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut set_font_size, 14.0..=30.0)
+                            .step_by(1.0)
+                            .show_value(false),
+                    );
+                    if ui.button("A+").clicked() {
+                        set_font_size = (set_font_size + 1.0).min(30.0);
+                    }
+                    ui.add_sized([34.0, 20.0], egui::Label::new(format!("{:.0}", set_font_size)));
+                });
+                // 行距
+                ui.horizontal(|ui| {
+                    ui.add_sized([42.0, 20.0], egui::Label::new("行距"));
+                    ui.add(
+                        egui::Slider::new(
+                            &mut set_line_spacing,
+                            session::LINE_SPACING_MIN..=session::LINE_SPACING_MAX,
+                        )
+                        .step_by(0.05)
+                        .show_value(false),
+                    );
+                    ui.label(format!("{:.2}", set_line_spacing));
+                });
+                // 边距
+                ui.horizontal(|ui| {
+                    ui.add_sized([42.0, 20.0], egui::Label::new("边距"));
+                    ui.add(
+                        egui::Slider::new(&mut set_margin, session::MARGIN_MIN..=session::MARGIN_MAX)
+                            .step_by(2.0)
+                            .show_value(false),
+                    );
+                    ui.label(format!("{:.0}", set_margin));
+                });
+            });
+        }
+        if set_font_size != self.font_size {
+            self.font_size = set_font_size;
+            prefs_dirty = true;
+        }
+        if set_line_spacing != self.line_spacing {
+            self.line_spacing = set_line_spacing;
+            prefs_dirty = true;
+        }
+        if set_margin != self.margin {
+            self.margin = set_margin;
+            prefs_dirty = true;
         }
 
         // 错误状态：居中「重试」按钮
@@ -874,13 +960,6 @@ impl App {
                 }
                 self.load_chapter(ctx, i, target);
             }
-            Action::FontDelta(d) => {
-                let nf = (self.font_size + d).clamp(14.0, 30.0);
-                if nf != self.font_size {
-                    self.font_size = nf;
-                    prefs_dirty = true;
-                }
-            }
             Action::SetFont(idx) => {
                 if idx != self.font && crate::fonts::available().contains(&idx) {
                     self.font = idx;
@@ -888,9 +967,11 @@ impl App {
                     prefs_dirty = true;
                 }
             }
-            Action::ThemeNext => {
-                self.theme = self.theme.next();
-                prefs_dirty = true;
+            Action::SetTheme(t) => {
+                if self.theme != t {
+                    self.theme = t;
+                    prefs_dirty = true;
+                }
             }
             Action::ToggleControls => {
                 if let Some(r) = &mut self.reader {
