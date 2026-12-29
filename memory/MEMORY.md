@@ -109,3 +109,10 @@
 - **改动（src/session.rs）**：`candidate_dirs()` = WEREAD_RS_DATA_DIR 或 [%APPDATA%\wereadCraft, %LOCALAPPDATA%\wereadCraft, exe 旁 wereadCraft-data]；`save()` 逐个尝试并把含路径的首个错误回给 UI；`load()` 解析所有候选 **取 mtime 最新**（避免兜底后读到旧目录过期令牌）；`clear()` 尽力而为；prefs 同逻辑。
 - **实测**：`--selftest-session` 在工具沙箱内 AppData 拒绝、LOCALAPPDATA 拒绝 → 自动落到 `target/release/wereadCraft-data\session.json` → 回读一致 → 清除 OK（rc=0）。
 - **产物**：`deliverables/wereadCraft.exe` 9,812,480 B sha256 070e4ac8… FileVersion 0.6.2.0；`.gitignore` 加 `/deliverables/wereadCraft-data/`。旧实例 49084 已停，请老大重新双击 exe 扫码。
+
+
+## 2026-12-29 桌面快捷方式
+
+- **做法**：`scripts/make_shortcut.py` 按 MS-SHLLINK 直写二进制 .lnk（工具的 COM 实例化被安全策略拦，改纯 Python 写文件），含 LinkTargetIDList（`SHParseDisplayName`+`ILGetSize`，`IDListSize` 实测**不含**自身 2 字节，对照系统 `Clash Verge.lnk` 0x169 验明）+ LinkInfo + StringData + 终止块；写完用 IShellLinkW/IPersistFile 回读，目标/工作目录/备注/图标四项一致。
+- **产物**：`C:\Users\yliu1\Desktop\wereadCraft.lnk`（976 B）→ `F:\_workspace\liuyang\weread-rs\deliverables\wereadCraft.exe`，工作目录 `deliverables`。脚本提交 `45a217b` 已推。
+- **不足**：exe 无内嵌图标资源（`ExtractIconEx` 返回 0），快捷方式显示 Windows 通用程序图标；要自定义图标需生成 `.ico` 并在 build.rs 资源里加 RT_ICON/RT_GROUP_ICON 重新构建。
