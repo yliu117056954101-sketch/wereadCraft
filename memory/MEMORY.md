@@ -161,3 +161,10 @@
 - **实现（reader_ui.rs）**：`build_page_layout` 先 parse 成 `ParaItem`，按 `BlockKind` 取 `block_metrics`：正文 fs / 行高=fs×ls / 首行缩进 2em；TitleNo 1.02× 居中；Title 1.55× 居中；Section 1.30×、SubSection 1.14×（左对齐无缩进）；Quote 0.94× 首行缩进 1.6em；QuoteRight 0.94× 右对齐。居中/右对齐先用 `fonts_mut.layout_no_wrap` 测宽再以 `job.append(text, leading_space, fmt)` 的 leading_space 精确摆位；正文缩进从「　　」前缀改为 leading_space 2em；标题/小标题前后 gap 加大（下一块是标题 0.55 行高，题号后 0.10，标题后 0.60）；下划线 `TextFormat.underline=Stroke`、斜体 `italics=true`。
 - **验证**：`cargo test` 7 项通过（新增 `content_markers_blocks_and_inline`）；截图（屏幕外 PrintWindow，未动鼠标）第 3 章：题号居中、题名大居中、引文缩进、署名右对齐、小标题放大无缩进、正文 2 字缩进、页脚 1/12；release 10,306,560 B sha256 7b2df74e… 0.10.0.0；`--toc-probe` 新增。
 - **限制**：`<b>/<strong>` 未加粗（egui 无粗体合成）；`<br/>` 在正文段里拆成新行但继承同一块类型；引文仅首行缩进（非整块左右缩进）。
+
+
+## 2026-12-29 GitHub Release v0.10.0 发布
+
+- 本地 main 已与 origin/main 同步（dd46b8d）。远端原无 tag/Release → 打附注标签 `v0.10.0` 推送（tag 对象 46bbe96 → 提交 dd46b8d），用 GitHub REST API（GCM 的 gho_ token，已凭据）创建 Release `wereadCraft v0.10.0`（id 501804743，非 draft），上传附件 `wereadCraft.exe` 10,306,560 B（sha256 7b2df74e…）；下载地址 https://github.com/yliu117056954101-sketch/wereadCraft/releases/download/v0.10.0/wereadCraft.exe 实测 200 / Content-Length 10,306,560。
+- 踩坑：创建 Release 时带 `target_commitish: dd46b8d` 返回 422（tag 已存在的短 SHA 不被接受）；去掉该字段即可（自动指向已推送 tag）。
+- README 顶部加「下载（最新版 v0.10.0）」Releases 链接。

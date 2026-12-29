@@ -2,6 +2,8 @@
 
 纯原生 Rust 写的 Windows 桌面微信读书客户端：egui/eframe 自绘界面，**不依赖 WebView / WebView2**；微信扫码登录，之后可浏览书架（封面网格 / 搜索 / 排序 / 最近在读）、真分页阅读（翻页动画、插图、4 主题、字号、8 款正文字体切换）、阅读进度同步。
 
+**下载（最新版 v0.10.0）**：[Releases · wereadCraft.exe](https://github.com/yliu117056954101-sketch/wereadCraft/releases/latest)（x64 单文件免安装，双击即用；也可从源码用 `cargo build --release` 自建）。
+
 > 非官方项目：接口来自对微信读书客户端的公开逆向资料，随时可能变更或失效；仅供个人学习自用，请勿用于批量抓取或传播。exe 未做代码签名，Windows 会提示未知发布者。
 
 ## 一、目标与首版范围
